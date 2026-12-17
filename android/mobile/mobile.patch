@@ -1,0 +1,2783 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -160,18 +160,18 @@
+     ndkVersion = "29.0.14206865"
+ 
+     defaultConfig {
+-        applicationId = "app.tvcloud.tv"
++        applicationId = "app.tvcloud.mobile"
+         minSdk = 24
+         targetSdk = 36
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+ 
+-        // The target box runs a 32-bit Android userspace.
++        // The phone distribution targets ARM64.
+         ndk {
+             abiFilters.clear()
+-            abiFilters.add(if (providers.gradleProperty("tvcloudTestAbi").orNull == "x86") "x86" else "armeabi-v7a")
++            abiFilters.add(providers.gradleProperty("tvcloudMobileAbi").getOrElse("arm64-v8a"))
+         }
+-        versionCode = providers.gradleProperty("versionCodeOverride").orNull?.toIntOrNull() ?: 7
++        versionCode = providers.gradleProperty("versionCodeOverride").orNull?.toIntOrNull() ?: 12
+-        versionName = providers.gradleProperty("versionNameOverride").orNull?.takeIf { it.isNotBlank() } ?: "0.2.5"
++        versionName = providers.gradleProperty("versionNameOverride").orNull?.takeIf { it.isNotBlank() } ?: "0.2.5"
+ 
+         buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
+         buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
+@@ -242,7 +242,7 @@
+         }
+         create("playstore") {
+             dimension = "distribution"
+-            applicationId = "app.tvcloud.tv"
++            applicationId = "app.tvcloud.mobile"
+             buildConfigField("boolean", "FEATURE_PLUGINS_ENABLED", "false")
+             buildConfigField("boolean", "FEATURE_IN_APP_UPDATES_ENABLED", "false")
+             buildConfigField("boolean", "FEATURE_IN_APP_TRAILERS_ENABLED", "false")
+@@ -419,6 +419,13 @@
+     }
+ 
+     sourceSets {
++        getByName("testFull").java.srcDir(rootProject.file("../../android/mobile/src/test/java"))
++        getByName("full") {
++            val phone = rootProject.file("../../android/mobile/src/main")
++            java.srcDir(phone.resolve("java"))
++            res.srcDir(phone.resolve("res"))
++            manifest.srcFile(phone.resolve("AndroidManifest.xml"))
++        }
+         getByName("main") {
+             jniLibs.srcDirs("src/main/jniLibs")
+         }
+@@ -464,6 +471,7 @@
+ }
+ 
+ androidComponents {
++    beforeVariants(selector().withFlavor("distribution" to "playstore")) { it.enable = false }
+     // Only the full flavor ships the in-app updater.
+     onVariants(selector().withFlavor("distribution" to "full")) { variant ->
+         // AGP makes no ART profile for debuggable variants, and ART ignores .dm files for them anyway.
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerScreen.kt
+@@ -181,6 +181,8 @@
+ @Composable
+ fun PlayerScreen(
+     viewModel: PlayerViewModel = hiltViewModel(),
++    phoneExternal: (() -> Unit)? = null,
++    externalActive: () -> Boolean = { false },
+     onBackPress: (currentVideoId: String?, currentSeason: Int?, currentEpisode: Int?, autoPlayEnabled: Boolean, playbackCompleted: Boolean) -> Unit,
+     onPlaybackErrorBack: () -> Unit = { onBackPress(null, null, null, false, false) },
+     onPlaybackEnded: ((nextVideoId: String?, nextSeason: Int?, nextEpisode: Int?, exitReason: PlayerExitReason?) -> Unit)? = null,
+@@ -192,7 +194,7 @@
+     val playerBadges = rememberPlayerBadges(viewModel, uiState)
+     val partyState by viewModel.party.state.collectAsState()
+     val partyPlayback by viewModel.party.playback.collectAsState()
+-    val partyAvailable by viewModel.party.available.collectAsState()
++    val partyAvailable = false
+     val partyCanUse by viewModel.party.canUse.collectAsState()
+     val partyProfile by viewModel.party.profile.collectAsState()
+     var partyNotice by remember { mutableStateOf<PartyNotice?>(null) }
+@@ -457,7 +459,7 @@
+                     // left the foreground.
+                     val hostActivity = context as? androidx.activity.ComponentActivity
+                     if (
+-                        hostActivity != null &&
++                        hostActivity != null && !externalActive() &&
+                         isAppBackgroundStop(
+                             isFinishing = hostActivity.isFinishing,
+                             isChangingConfigurations = hostActivity.isChangingConfigurations,
+@@ -1010,8 +1012,8 @@
+             !uiState.showSubtitleDelayOverlay && !uiState.showSubtitleTimingDialog &&
+             !uiState.showMoreDialog &&
+             !uiState.isLive
+-        val playerControlsVisible = uiState.showControls && uiState.error == null &&
+-            !uiState.showLoadingOverlay && !uiState.showPauseOverlay &&
++        val playerControlsVisible = (uiState.showControls || uiState.showPauseOverlay) && uiState.error == null &&
++            !uiState.showLoadingOverlay && !uiState.showSubtitleTimingDialog &&
+             !uiState.showStreamInfoOverlay &&
+             !uiState.showSubtitleStylePanel &&
+             !uiState.showSubtitleDelayOverlay &&
+@@ -1035,8 +1037,8 @@
+         val playerSurfaceModifier = Modifier
+             .align(Alignment.TopEnd)
+             .padding(end = postPlayRecommendationPlayerPadding, top = postPlayRecommendationPlayerPadding)
+-            .fillMaxWidth(postPlayRecommendationPlayerWidth)
+-            .aspectRatio(16f / 9f)
++            .then(if (playerSurfaceIsFullscreen) Modifier.fillMaxSize()
++                else Modifier.fillMaxWidth(postPlayRecommendationPlayerWidth).aspectRatio(16f / 9f))
+             .clip(playerSurfaceShape)
+             .border(
+                 BorderStroke(1.dp, Color.White.copy(alpha = postPlayRecommendationPlayerBorderAlpha)),
+@@ -1192,12 +1194,6 @@
+                             libassRenderMode = uiState.libassRenderMode,
+                             subtitleStyle = uiState.effectiveSubtitleStyle,
+                             subtitleLiftPx = subtitleLiftPx,
+-                            sidePanelInset = when {
+-                                uiState.showSubtitleOverlay -> subtitlePanelWidth + subtitlePanelMargin + 12.dp
+-                                uiState.showAudioOverlay || uiState.showChaptersPanel || uiState.showEpisodesPanel ||
+-                                    uiState.showSourcesPanel || uiState.showMoreDialog || uiState.showSpeedDialog -> 425.dp
+-                                else -> 0.dp
+-                            },
+                             onBindSubtitleView = viewModel::bindExoSubtitleView,
+                             onSubtitleTextMetricsChanged = { subtitleTextMetrics = it },
+                             modifier = Modifier.fillMaxSize()
+@@ -1291,39 +1287,11 @@
+             )
+         }
+
+-        PauseOverlay(
+-            visible = uiState.showPauseOverlay && uiState.error == null &&
+-                !uiState.showLoadingOverlay && !postPlayRecommendationState.isVisible,
+-            onClose = { viewModel.onEvent(PlayerEvent.OnDismissPauseOverlay) },
+-            title = uiState.title,
+-            logo = uiState.logo,
+-            episodeTitle = uiState.currentEpisodeTitle,
+-            season = uiState.currentSeason,
+-            episode = uiState.currentEpisode,
+-            year = uiState.releaseYear,
+-            type = uiState.contentType,
+-            description = uiState.description,
+-            cast = uiState.castMembers,
+-            showClock = !uiState.isLive,
+-            modifier = Modifier
+-                .fillMaxSize()
+-                .zIndex(2.5f)
+-                .then(playerControlsDim)
+-        )
+-
+-        StreamInfoOverlay(
+-            visible = uiState.showStreamInfoOverlay && uiState.error == null &&
+-                !uiState.showLoadingOverlay && !postPlayRecommendationState.isVisible,
+-            onClose = dismissStreamInfoOverlay,
+-            data = uiState.streamInfoData,
+-            hudEnabled = uiState.playerStatsHudEnabled,
+-            hudButtonShown = uiState.playerStatsHudButtonAvailable,
+-            onToggleHud = { viewModel.onEvent(PlayerEvent.OnTogglePlayerStatsHud) },
+-            modifier = Modifier
+-                .fillMaxSize()
+-                .zIndex(2.6f)
+-                .then(playerControlsDim)
+-        )
++        if (uiState.showLoadingOverlay && uiState.error == null && !postPlayRecommendationState.isVisible) {
++            Box(Modifier.fillMaxWidth().align(Alignment.TopCenter).zIndex(2.45f)) {
++                app.tvcloud.mobile.PhonePlaybackStatus(uiState, viewModel, exitPlayer, false, null)
++            }
++        }
+
+         if (uiState.playerStatsHudEnabled && uiState.playerStatsHudButtonAvailable && uiState.error == null) {
+             PlayerDebugStatsOverlay(
+@@ -1366,29 +1334,10 @@
+
+         // Error state
+         if (uiState.error != null && !uiState.showSourcesPanel) {
+-            val report = uiState.playbackReportState
+-            val position = viewModel.playbackTimeline.value.currentPosition
+-            val actions = buildList {
+-                if (uiState.showRetryErrorAction || PlayerLoadDeadlinePolicy.showRetry(true, uiState.isLive)) {
+-                    add(PanelChoice("retry", "重试当前版本") { viewModel.onEvent(PlayerEvent.OnRetry) })
+-                }
+-                add(PanelChoice("sources", "换源") { viewModel.onEvent(PlayerEvent.OnShowSourcesPanel) })
+-                add(PanelChoice("back", "返回", action = exitPlayerFromError))
+-                if (uiState.showSwitchToMpvErrorAction && uiState.internalPlayerEngine != InternalPlayerEngine.MVP_PLAYER) {
+-                    add(PanelChoice("mpv", "使用 MPV 重试") { viewModel.onEvent(PlayerEvent.OnSwitchToMpvPlayer) })
+-                }
+-                if (report.canSubmit) add(PanelChoice("report", stringResource(R.string.player_report_issue)) {
+-                    viewModel.onEvent(PlayerEvent.OnReportPlaybackIssue)
+-                })
+-            }
+-            Box(Modifier.fillMaxSize().background(Color.Black.copy(.86f)).zIndex(3f)) {
+-                Column(Modifier.align(Alignment.CenterStart).padding(start = 53.dp).fillMaxWidth(.4f)) {
+-                    Text(uiState.title, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold,
+-                        maxLines = 3, overflow = TextOverflow.Ellipsis)
+-                    if (position > 0 && !uiState.isLive) Text("播放至 ${formatTime(position)}", color = Color.White)
+-                    playbackReportMessage(report)?.let { Text(it, color = Color(0xFFD1D1D6)) }
+-                }
+-                PlayerChoicePanel(stringResource(R.string.player_error_title), actions, exitPlayerFromError, uiState.error)
++            Box(Modifier.fillMaxSize().zIndex(3f)) {
++                app.tvcloud.mobile.PhonePlaybackStatus(uiState, viewModel, exitPlayerFromError,
++                    uiState.showRetryErrorAction || PlayerLoadDeadlinePolicy.showRetry(true, uiState.isLive),
++                    playbackReportMessage(uiState.playbackReportState))
+             }
+         }
+
+@@ -1521,7 +1470,7 @@
+             exit = fadeOut(animationSpec = tween(150)),
+             modifier = Modifier
+                 .align(Alignment.TopEnd)
+-                .padding(end = 28.dp, top = NuvioTheme.spacing.xl)
++                .padding(end = 12.dp, top = 52.dp)
+                 .zIndex(2.15f)
+                 .then(playerControlsDim)
+         ) {
+@@ -1531,67 +1480,27 @@
+             )
+         }
+
+-        if (uiState.error == null && (uiState.showMoreDialog || uiState.showChaptersPanel ||
+-                uiState.showEpisodesPanel || uiState.showSourcesPanel || uiState.showSpeedDialog)) {
+-            val time by viewModel.playbackTimeline.collectAsState()
+-            Column(Modifier.align(Alignment.BottomStart).padding(start = 48.dp, bottom = 27.dp)
+-                .widthIn(max = 380.dp).playerGlass(16).padding(horizontal = 16.dp, vertical = 10.dp)) {
+-                Text(uiState.title, color = Color.White, maxLines = 1, fontSize = 19.sp,
+-                    overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+-                if (!time.isLive) Text(formatTime(time.currentPosition), color = Color.White, fontSize = 15.sp)
+-            }
++        if (uiState.error == null && !uiState.showLoadingOverlay && !postPlayRecommendationState.isVisible &&
++            (playerControlsVisible || !uiState.showControls || uiState.showPauseOverlay) &&
++            !uiState.showStreamInfoOverlay && !uiState.showEpisodesPanel && !uiState.showSourcesPanel &&
++            !uiState.showChaptersPanel && !uiState.showAudioOverlay && !uiState.showSubtitleOverlay &&
++            !uiState.showSpeedDialog && !uiState.showSubtitleDelayOverlay && !uiState.showSubtitleTimingDialog &&
++            !uiState.showSubtitleStylePanel && uiState.postPlayMode !is PostPlayMode.StillWatching) {
++            app.tvcloud.mobile.PhoneVideoGestures(viewModel, uiState.showPauseOverlay, uiState.seekable && !uiState.isLive)
+         }
++
+         // Controls overlay
+         AnimatedVisibility(
+             visible = playerControlsVisible,
+             enter = fadeIn(animationSpec = tween(PLAYER_CONTROLS_FADE_DURATION_MS)),
+             exit = fadeOut(animationSpec = tween(PLAYER_CONTROLS_FADE_DURATION_MS)),
+-            modifier = playerControlsDim
++            modifier = Modifier.fillMaxSize().zIndex(1f).then(playerControlsDim)
+         ) {
+             val context = LocalContext.current
+-            PlayerControlsOverlay(
+-                uiState = uiState,
+-                playerBadges = playerBadges,
+-                viewModel = viewModel,
+-                subtitleReportingActive = playerControlsVisible,
+-                onSubtitleClearanceChanged = {
+-                    if (latestPlayerControlsVisible) subtitleControlsClearancePx = it
+-                },
+-                onSubtitleTitleBoundsChanged = { progressBarClearance, titleRight ->
+-                    if (latestPlayerControlsVisible) {
+-                        progressBarSubtitleClearancePx = progressBarClearance
+-                        controlsTitleRightPx = titleRight
+-                    }
+-                },
+-                progressBarFocusRequester = progressBarFocusRequester,
+-                transport = transport,
+-                progressBarUpFocusRequester = when {
+-                    skipButtonActuallyVisible -> skipIntroFocusRequester
+-                    uiState.postPlayMode is PostPlayMode.AutoPlay -> nextEpisodeFocusRequester
+-                    else -> null
+-                },
+-                onPlayPause = { viewModel.onEvent(PlayerEvent.OnPlayPause) },
+-                onShowChaptersPanel = { viewModel.onEvent(PlayerEvent.OnShowChaptersPanel) },
+-                onShowEpisodesPanel = { viewModel.onEvent(PlayerEvent.OnShowEpisodesPanel) },
+-                onShowSourcesPanel = { viewModel.onEvent(PlayerEvent.OnShowSourcesPanel) },
+-                onShowPartyPanel = if (partyAvailable && viewModel.canUseParty) {
+-                    { viewModel.onEvent(PlayerEvent.OnShowPartyPanel) }
+-                } else {
+-                    null
+-                },
+-                partyActive = partyState.party != null,
+-                onShowAudioDialog = { viewModel.onEvent(PlayerEvent.OnShowAudioOverlay) },
+-                onShowSubtitleDialog = { viewModel.onEvent(PlayerEvent.OnShowSubtitleOverlay) },
+-                onShowSpeedDialog = { viewModel.onEvent(PlayerEvent.OnShowSpeedDialog) },
+-                onSwitchPlayerEngine = { viewModel.onEvent(PlayerEvent.OnSwitchInternalPlayerEngine) },
+-                onToggleMoreActions = {
+-                    if (uiState.showMoreDialog) {
+-                        viewModel.onEvent(PlayerEvent.OnDismissMoreDialog)
+-                    } else {
+-                        viewModel.onEvent(PlayerEvent.OnShowMoreDialog)
+-                    }
+-                },
+-                onOpenInExternalPlayer = {
++            app.tvcloud.mobile.PhonePlayerControls(
++                uiState, viewModel, onBack = exitPlayer, badges = playerBadges,
++                onClearance = { if (latestPlayerControlsVisible) subtitleControlsClearancePx = it },
++                onOpenInExternalPlayer = phoneExternal ?: {
+                     if (!externalHandoffInProgress) {
+                         externalHandoffInProgress = true
+                         val timeline = viewModel.playbackTimeline.value
+@@ -1613,14 +1522,8 @@
+                             }
+                         }
+                     }
+-                }.takeUnless { uiState.isServerStream },
+-                onShowStreamInfo = {
+-                    viewModel.onEvent(PlayerEvent.OnShowStreamInfo)
+-                },
+-                onResetHideTimer = {
+-                    viewModel.scheduleHideControls()
+-                    viewModel.onUserInteraction()
+-                },
++                }.takeUnless { uiState.isServerStream }
++
+             )
+         }
+
+@@ -1717,27 +1620,7 @@
+                 .zIndex(2.3f)
+                 .then(playerControlsDim)
+         ) {
+-            SubtitleDelayOverlay(
+-                subtitleDelayMs = uiState.subtitleDelayMs,
+-                allowDialogue = allowSubtitleDialogue,
+-                isResetButtonFocused = subtitleDelayFocusTarget == SubtitleDelayFocusTarget.RESET,
+-                isSyncLineButtonFocused = subtitleDelayFocusTarget == SubtitleDelayFocusTarget.SYNC_LINE,
+-                isSliderFocused = subtitleDelayFocusTarget == SubtitleDelayFocusTarget.SLIDER,
+-                resetFocusRequester = subtitleDelayResetFocusRequester,
+-                syncLineFocusRequester = subtitleDelaySyncLineFocusRequester,
+-                onResetFocused = { subtitleDelayFocusTarget = SubtitleDelayFocusTarget.RESET },
+-                onSyncLineFocused = { subtitleDelayFocusTarget = SubtitleDelayFocusTarget.SYNC_LINE },
+-                onResetDelay = {
+-                    viewModel.onEvent(PlayerEvent.OnResetSubtitleDelay())
+-                    subtitleDelayFocusTarget = SubtitleDelayFocusTarget.SLIDER
+-                },
+-                onOpenSyncByLine = {
+-                    subtitleDelayFocusTarget = SubtitleDelayFocusTarget.SLIDER
+-                    // Card onClick already runs on confirm KEY_UP — no trailing release
+-                    // to swallow. KEY_DOWN open (SYNC_LINE branch above) sets the flag.
+-                    viewModel.onEvent(PlayerEvent.OnShowSubtitleTimingDialog)
+-                }
+-            )
++            app.tvcloud.mobile.PhoneSubtitleDelay(uiState) { viewModel.onEvent(it) }
+         }
+
+         AnimatedVisibility(
+@@ -1752,135 +1635,10 @@
+             SeekOverlayHost(viewModel = viewModel, chapters = uiState.chapters)
+         }
+
+-        // Chapters side panel (slides in from right, over a scrim)
+-        AnimatedVisibility(
+-            visible = uiState.showChaptersPanel && uiState.chapters.isNotEmpty() && uiState.error == null,
+-            enter = fadeIn(animationSpec = tween(120)),
+-            exit = fadeOut(animationSpec = tween(120))
+-        ) {
+-            Box(
+-                modifier = Modifier
+-                    .fillMaxSize()
+-                    .background(Color.Black.copy(alpha = 0.45f))
+-            )
+-        }
+-        AnimatedVisibility(
+-            visible = uiState.showChaptersPanel && uiState.chapters.isNotEmpty() && uiState.error == null,
+-            enter = slideInHorizontally(animationSpec = tween(220), initialOffsetX = { it }),
+-            exit = slideOutHorizontally(animationSpec = tween(220), targetOffsetX = { it }),
+-            modifier = playerControlsDim
+-        ) {
+-            val chaptersTimeline by viewModel.playbackTimeline.collectAsState()
+-            Box(modifier = Modifier.fillMaxSize()) {
+-                ChaptersSidePanel(
+-                    chapters = uiState.chapters,
+-                    positionMs = chaptersTimeline.currentPosition,
+-                    durationMs = chaptersTimeline.duration,
+-                    focusRequester = chaptersFocusRequester,
+-                    onChapterSelected = { viewModel.onEvent(PlayerEvent.OnSelectChapter(it)) },
+-                    onClose = { viewModel.onEvent(PlayerEvent.OnDismissChaptersPanel) },
+-                    modifier = Modifier.align(Alignment.CenterEnd)
+-                )
+-            }
+-        }
+-
+-        // Episodes/streams side panel (slides in from right)
+-        AnimatedVisibility(
+-            visible = uiState.showEpisodesPanel && uiState.error == null,
+-            enter = fadeIn(animationSpec = tween(120)),
+-            exit = fadeOut(animationSpec = tween(120))
+-        ) {
+-            // Scrim (fades in/out, no slide)
+-            Box(
+-                modifier = Modifier
+-                    .fillMaxSize()
+-                    .background(Color.Black.copy(alpha = 0.45f))
+-            )
+-        }
+-
+-        // Panel itself (slides in from right)
+-        AnimatedVisibility(
+-            visible = uiState.showEpisodesPanel && uiState.error == null,
+-            enter = slideInHorizontally(
+-                animationSpec = tween(220),
+-                initialOffsetX = { it }
+-            ),
+-            exit = slideOutHorizontally(
+-                animationSpec = tween(220),
+-                targetOffsetX = { it }
+-            ),
+-            modifier = playerControlsDim
+-        ) {
+-            Box(modifier = Modifier.fillMaxSize()) {
+-                EpisodesSidePanel(
+-                    uiState = uiState,
+-                    episodesFocusRequester = episodesFocusRequester,
+-                    streamsFocusRequester = streamsFocusRequester,
+-                    onClose = { viewModel.onEvent(PlayerEvent.OnDismissEpisodesPanel) },
+-                    onPlayNext = {
+-                        viewModel.onEvent(PlayerEvent.OnDismissEpisodesPanel)
+-                        viewModel.onEvent(PlayerEvent.OnPlayNextEpisode)
+-                    },
+-                    onBackToEpisodes = { viewModel.onEvent(PlayerEvent.OnBackFromEpisodeStreams) },
+-                    onReloadEpisodeStreams = { viewModel.onEvent(PlayerEvent.OnReloadEpisodeStreams) },
+-                    onSeasonSelected = { viewModel.onEvent(PlayerEvent.OnEpisodeSeasonSelected(it)) },
+-                    onAddonFilterSelected = { viewModel.onEvent(PlayerEvent.OnEpisodeAddonFilterSelected(it)) },
+-                    onEpisodeSelected = { viewModel.onEvent(PlayerEvent.OnEpisodeSelected(it)) },
+-                    onEpisodeManualPlay = {
+-                        viewModel.onEvent(PlayerEvent.OnEpisodeSelected(it, manualSelection = true))
+-                    },
+-                    onStreamSelected = { viewModel.onEvent(PlayerEvent.OnEpisodeStreamSelected(it)) },
+-                    modifier = Modifier.align(Alignment.CenterEnd)
+-                )
+-            }
+-        }
+-
+-        // Sources panel scrim
+-        AnimatedVisibility(
+-            visible = uiState.showSourcesPanel,
+-            enter = fadeIn(animationSpec = tween(120)),
+-            exit = fadeOut(animationSpec = tween(120))
+-) {
+-    Box(
+-        modifier = Modifier
+-            .fillMaxSize()
+-                    .background(Color.Black.copy(alpha = 0.45f))
+-            )
+-        }
+-
+-        // Sources panel (slides in from right)
+-        AnimatedVisibility(
+-            visible = uiState.showSourcesPanel,
+-            enter = slideInHorizontally(
+-                animationSpec = tween(220),
+-                initialOffsetX = { it }
+-            ),
+-            exit = slideOutHorizontally(
+-                animationSpec = tween(220),
+-                targetOffsetX = { it }
+-            ),
+-            modifier = playerControlsDim
+-        ) {
+-            Box(modifier = Modifier.fillMaxSize()) {
+-                StreamSourcesSidePanel(
+-                    uiState = uiState,
+-                    currentFilename = viewModel.playerStreamFilename(),
+-                    streamsFocusRequester = sourceStreamsFocusRequester,
+-                    onClose = {
+-                        if (uiState.currentStreamUrl.isNullOrBlank() && uiState.error == null) {
+-                            exitPlayer()
+-                        } else {
+-                            viewModel.onEvent(PlayerEvent.OnDismissSourcesPanel)
+-                        }
+-                    },
+-                    onReload = { viewModel.onEvent(PlayerEvent.OnReloadSourceStreams) },
+-                    onAddonFilterSelected = { viewModel.onEvent(PlayerEvent.OnSourceAddonFilterSelected(it)) },
+-                    onStreamSelected = { viewModel.onEvent(PlayerEvent.OnSourceStreamSelected(it)) },
+-                    onExpandStreams = { viewModel.controller.expandSourceFilteredStreamsIfNeeded() },
+-                    modifier = Modifier.align(Alignment.CenterEnd)
+-                )
+-            }
+-        }
++        app.tvcloud.mobile.PhonePlayerPanels(uiState, viewModel, closeSources = {
++            if (uiState.currentStreamUrl.isNullOrBlank() && uiState.error == null) exitPlayer()
++            else viewModel.onEvent(PlayerEvent.OnDismissSourcesPanel)
++        })
+
+         AnimatedVisibility(
+             visible = uiState.showPartyPanel && uiState.error == null,
+@@ -1945,180 +1703,7 @@
+             }
+         }
+
+-        // Subtitle style panel scrim
+-        AnimatedVisibility(
+-            visible = uiState.showSubtitleStylePanel && uiState.error == null,
+-            enter = fadeIn(animationSpec = tween(120)),
+-            exit = fadeOut(animationSpec = tween(120))
+-        ) {
+-            Box(
+-                modifier = Modifier
+-                    .fillMaxSize()
+-                    .background(Color.Black.copy(alpha = 0.35f))
+-            )
+-        }
+-
+-        // Subtitle style panel
+-        AnimatedVisibility(
+-            visible = uiState.showSubtitleStylePanel && uiState.error == null,
+-            enter = slideInVertically(
+-                animationSpec = tween(220),
+-                initialOffsetY = { -it }
+-            ),
+-            exit = slideOutVertically(
+-                animationSpec = tween(220),
+-                targetOffsetY = { -it }
+-            ),
+-            modifier = playerControlsDim
+-        ) {
+-            Box(
+-                modifier = Modifier.fillMaxSize()
+-            ) {
+-                val isCurrentSubtitleAss = run {
+-                    val addon = uiState.selectedAddonSubtitle
+-                    if (addon != null) {
+-                        val url = addon.url.lowercase(java.util.Locale.US)
+-                        return@run url.contains(".ass") || url.contains(".ssa")
+-                    }
+-                    val track = uiState.subtitleTracks.getOrNull(uiState.selectedSubtitleTrackIndex)
+-                    if (track != null) {
+-                        val codec = track.codec?.lowercase(java.util.Locale.US).orEmpty()
+-                        return@run codec.contains("ass") || codec.contains("ssa") || track.name.contains("ASS", ignoreCase = true)
+-                    }
+-                    false
+-                }
+-                val isUsingMpv = uiState.internalPlayerEngine == InternalPlayerEngine.MVP_PLAYER
+-                val isAssDisabled = isCurrentSubtitleAss && (isUsingMpv || uiState.useLibass)
+-
+-                SubtitleStyleSidePanel(
+-                    subtitleStyle = uiState.editableSubtitleStyle,
+-                    isEditingHdrStyle = uiState.isEditingHdrSubtitleStyle,
+-                    onEvent = { if (!isAssDisabled) viewModel.onEvent(it) },
+-                    isStyleDisabledByLibass = isAssDisabled,
+-                    modifier = Modifier
+-                        .align(Alignment.TopCenter)
+-                )
+-            }
+-        }
+-
+-        // Audio track dialog
+-        AudioSelectionOverlay(
+-            visible = uiState.showAudioOverlay,
+-            tracks = uiState.serverAudioTracks.ifEmpty { uiState.audioTracks },
+-            selectedIndex = uiState.serverAudioTracks.firstOrNull { it.isSelected }?.index ?: uiState.selectedAudioTrackIndex,
+-            audioDelayMs = uiState.audioDelayMs,
+-            audioAmplificationDb = uiState.audioAmplificationDb,
+-            isAmplificationAvailable = uiState.isAudioAmplificationAvailable,
+-            persistAmplification = uiState.persistAudioAmplification,
+-            centerMixLevelDb = uiState.centerMixLevelDb,
+-            isCenterMixAvailable = uiState.isCenterMixAvailable,
+-            nightMode = uiState.nightMode,
+-            isNightModeAvailable = uiState.isNightModeAvailable,
+-            onTrackSelected = { viewModel.onEvent(PlayerEvent.OnSelectAudioTrack(it)) },
+-            onAudioDelayChange = { viewModel.onEvent(PlayerEvent.OnSetAudioDelayMs(it)) },
+-            onAmplificationChange = { viewModel.onEvent(PlayerEvent.OnSetAudioAmplificationDb(it)) },
+-            onPersistAmplificationChange = {
+-                viewModel.onEvent(PlayerEvent.OnSetPersistAudioAmplification(it))
+-            },
+-            onCenterMixLevelChange = {
+-                viewModel.onEvent(PlayerEvent.OnSetCenterMixLevelDb(it))
+-            },
+-            onNightModeChange = { viewModel.onEvent(PlayerEvent.OnSetNightMode(it)) },
+-            onDismiss = { viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay) },
+-            modifier = Modifier
+-                .fillMaxSize()
+-                .zIndex(2.6f)
+-                .then(playerControlsDim)
+-        )
+-
+-        SubtitleSelectionOverlay(
+-            visible = uiState.showSubtitleOverlay,
+-            internalTracks = uiState.serverSubtitleTracks.ifEmpty { uiState.subtitleTracks },
+-            selectedInternalIndex = if (uiState.serverSubtitleTracks.isEmpty()) {
+-                uiState.selectedSubtitleTrackIndex
+-            } else {
+-                uiState.serverSubtitleTracks.firstOrNull { it.isSelected }?.index ?: -1
+-            },
+-            addonSubtitles = uiState.addonSubtitles,
+-            selectedAddonSubtitle = uiState.selectedAddonSubtitle?.takeUnless {
+-                it == uiState.loadingSidecarSubtitle || it == uiState.pendingSubtitleChoice
+-            },
+-            pendingSubtitleChoice = uiState.pendingSubtitleChoice ?: uiState.loadingSidecarSubtitle,
+-            failedSubtitleChoice = uiState.failedSubtitleChoice,
+-            allowSubtitleAlignment = !uiState.isLive,
+-            subtitleTimingPendingUrl = uiState.subtitleTimingPendingUrl,
+-            subtitleTimingMessage = uiState.subtitleTimingMessage,
+-            subtitleTimingUndoUrl = uiState.subtitleTimingUndoUrl,
+-            originalSubtitleTimingUrl = uiState.originalSubtitleTimingUrl,
+-            subtitleStyle = uiState.editableSubtitleStyle,
+-            isEditingHdrStyle = uiState.isEditingHdrSubtitleStyle,
+-            subtitleDelayMs = uiState.subtitleDelayMs,
+-            installedSubtitleAddonOrder = uiState.installedSubtitleAddonOrder,
+-            isLoadingAddons = uiState.isLoadingAddonSubtitles,
+-            searchError = uiState.addonSubtitlesError,
+-            useLibass = uiState.useLibass,
+-            isUsingMpv = uiState.internalPlayerEngine == InternalPlayerEngine.MVP_PLAYER,
+-            onInternalTrackSelected = { viewModel.onEvent(PlayerEvent.OnSelectSubtitleTrack(it)) },
+-            onAddonSubtitleSelected = { viewModel.onEvent(PlayerEvent.OnSelectAddonSubtitle(it)) },
+-            onDisableSubtitles = { viewModel.onEvent(PlayerEvent.OnDisableSubtitles) },
+-            onEvent = { viewModel.onEvent(it) },
+-            onDismiss = { viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay) },
+-            modifier = Modifier
+-                .fillMaxSize()
+-                .zIndex(2.6f)
+-                .then(playerControlsDim)
+-        )
+
+-        PlayerOverlayScaffold(
+-            visible = uiState.showSubtitleTimingDialog &&
+-                uiState.error == null &&
+-                !uiState.showLoadingOverlay &&
+-                !uiState.showPauseOverlay &&
+-                !uiState.showEpisodesPanel &&
+-                !uiState.showSourcesPanel && !uiState.showChaptersPanel &&
+-                !uiState.showPartyPanel &&
+-                !uiState.showAudioOverlay &&
+-                !uiState.showSubtitleOverlay &&
+-                !uiState.showSubtitleStylePanel &&
+-                !uiState.showSubtitleDelayOverlay &&
+-                !uiState.showSpeedDialog &&
+-                !uiState.showMoreDialog,
+-            onDismiss = { viewModel.onEvent(PlayerEvent.OnDismissSubtitleTimingDialog) },
+-            modifier = Modifier
+-                .fillMaxSize()
+-                .zIndex(2.35f)
+-                .then(playerControlsDim),
+-            captureKeys = false,
+-            contentPadding = PaddingValues(top = 44.dp)
+-        ) {
+-            SubtitleTimingDialogHost(
+-                viewModel = viewModel,
+-                modifier = Modifier.align(Alignment.TopCenter),
+-                subtitleDelayMs = uiState.subtitleDelayMs,
+-                selectedAddonSubtitle = uiState.selectedAddonSubtitle,
+-                cues = uiState.subtitleAutoSyncCues,
+-                capturedVideoMs = uiState.subtitleAutoSyncCapturedVideoMs,
+-                statusMessage = uiState.subtitleAutoSyncStatus,
+-                errorMessage = uiState.subtitleAutoSyncError,
+-                isLoadingCues = uiState.subtitleAutoSyncLoading,
+-                onCaptureNow = { viewModel.onEvent(PlayerEvent.OnCaptureSubtitleAutoSyncTime) },
+-                onCueSelected = { cue ->
+-                    viewModel.onEvent(PlayerEvent.OnApplySubtitleAutoSyncCue(cue.startTimeMs))
+-                }
+-            )
+-        }
+-
+-        if (uiState.showSpeedDialog) {
+-            val closeSpeed = { viewModel.onEvent(PlayerEvent.OnDismissTransientOverlay) }
+-            androidx.activity.compose.BackHandler { closeSpeed() }
+-            Box(Modifier.fillMaxSize().then(playerControlsDim)) {
+-                PlayerChoicePanel(stringResource(R.string.player_speed_title), PLAYBACK_SPEEDS.map { rate ->
+-                    PanelChoice("speed:$rate", formatSpeedLabel(rate), checked = rate == uiState.playbackSpeed) {
+-                        viewModel.onEvent(PlayerEvent.OnSetPlaybackSpeed(rate))
+-                    }
+-                }, closeSpeed)
+-            }
+-        }
+     }
+ }
+
+@@ -3351,183 +2936,6 @@
+ }
+
+ @Composable
+-private fun SubtitleDelayOverlay(
+-    subtitleDelayMs: Int,
+-    allowDialogue: Boolean,
+-    isResetButtonFocused: Boolean,
+-    isSyncLineButtonFocused: Boolean,
+-    isSliderFocused: Boolean,
+-    onResetDelay: () -> Unit,
+-    onOpenSyncByLine: () -> Unit,
+-    resetFocusRequester: FocusRequester,
+-    syncLineFocusRequester: FocusRequester,
+-    onResetFocused: () -> Unit = {},
+-    onSyncLineFocused: () -> Unit = {}
+-) {
+-    val fraction = ((subtitleDelayMs - SUBTITLE_DELAY_MIN_MS).toFloat() /
+-        (SUBTITLE_DELAY_MAX_MS - SUBTITLE_DELAY_MIN_MS).toFloat()).coerceIn(0f, 1f)
+-    val sliderAccent = if (isSliderFocused) Color.White else Color(0xFFAEAEB2)
+-
+-    Column(
+-        modifier = Modifier
+-            .fillMaxWidth(0.6f)
+-            .playerGlass(24, opaque = true)
+-            .padding(horizontal = 26.dp, vertical = 20.dp)
+-    ) {
+-        Row(
+-            modifier = Modifier.fillMaxWidth(),
+-            horizontalArrangement = Arrangement.SpaceBetween,
+-            verticalAlignment = Alignment.CenterVertically
+-        ) {
+-            Text(
+-                text = stringResource(R.string.player_subtitle_delay),
+-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+-                color = Color.White
+-            )
+-            Text(
+-                text = subtitleOffsetLabel(subtitleDelayMs.toLong()),
+-                style = MaterialTheme.typography.titleLarge,
+-                color = Color.White.copy(alpha = 0.95f)
+-            )
+-        }
+-
+-        Spacer(modifier = Modifier.height(18.dp))
+-
+-        BoxWithConstraints(
+-            modifier = Modifier
+-                .fillMaxWidth()
+-                .height(NuvioTheme.spacing.xl)
+-        ) {
+-            val thumbWidth = 22.dp
+-            val thumbOffset = (maxWidth - thumbWidth) * fraction
+-
+-            Box(
+-                modifier = Modifier
+-                    .fillMaxWidth()
+-                    .height(NuvioTheme.spacing.xs)
+-                    .clip(RoundedCornerShape(NuvioTheme.radii.xxs))
+-                    .align(AbsoluteAlignment.CenterLeft)
+-                    .background(Color.White.copy(alpha = 0.15f))
+-            )
+-
+-            Row(
+-                modifier = Modifier.fillMaxWidth(),
+-                horizontalArrangement = Arrangement.SpaceBetween,
+-                verticalAlignment = Alignment.CenterVertically
+-            ) {
+-                repeat(5) { index ->
+-                    val tickHeight = if (index == 2) 13.dp else 9.dp
+-                    Box(
+-                        modifier = Modifier
+-                            .width(NuvioTheme.spacing.hairline)
+-                            .height(tickHeight)
+-                            .background(sliderAccent.copy(alpha = if (isSliderFocused) 0.52f else 0.22f))
+-                    )
+-                }
+-            }
+-
+-            Box(
+-                modifier = Modifier
+-                    .absoluteOffset(x = thumbOffset)
+-                    .align(AbsoluteAlignment.CenterLeft)
+-                    .width(thumbWidth)
+-                    .height(NuvioTheme.spacing.sm)
+-                    .clip(RoundedCornerShape(NuvioTheme.radii.sm))
+-                    .background(sliderAccent.copy(alpha = 0.95f))
+-            )
+-        }
+-
+-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+-            Text("← 提前 0.1 秒", style = MaterialTheme.typography.bodyMedium,
+-                color = if (subtitleDelayMs > SUBTITLE_DELAY_MIN_MS) sliderAccent else Color.Gray)
+-            Text("字幕太早选延后，太晚选提前", style = MaterialTheme.typography.bodyMedium,
+-                color = Color(0xFFD1D1D6), modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+-            Text("延后 0.1 秒 →", style = MaterialTheme.typography.bodyMedium,
+-                color = if (subtitleDelayMs < SUBTITLE_DELAY_MAX_MS) sliderAccent else Color.Gray)
+-        }
+-        Spacer(modifier = Modifier.height(NuvioTheme.spacing.sm))
+-
+-        Row(
+-            modifier = Modifier.fillMaxWidth(),
+-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+-            verticalAlignment = Alignment.CenterVertically
+-        ) {
+-            Card(
+-                onClick = onResetDelay,
+-                modifier = Modifier
+-                    .weight(1f)
+-                    .focusRequester(resetFocusRequester)
+-                    .onFocusChanged { focusState ->
+-                        if (focusState.isFocused) {
+-                            onResetFocused()
+-                        }
+-                    },
+-                colors = CardDefaults.colors(
+-                    containerColor = if (isResetButtonFocused) {
+-                        Color.White.copy(alpha = 0.22f)
+-                    } else {
+-                        Color.White.copy(alpha = 0.11f)
+-                    },
+-                    focusedContainerColor = Color.White.copy(alpha = 0.22f)
+-                ),
+-                shape = CardDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md))
+-            ) {
+-                Box(
+-                    modifier = Modifier
+-                        .fillMaxWidth()
+-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+-                    contentAlignment = Alignment.Center
+-                ) {
+-                    Text(
+-                        text = stringResource(R.string.subtitle_delay_reset),
+-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+-                        color = Color.White,
+-                        textAlign = TextAlign.Center,
+-                        maxLines = 1
+-                    )
+-                }
+-            }
+-
+-            if (allowDialogue) Card(
+-                onClick = onOpenSyncByLine,
+-                modifier = Modifier
+-                    .weight(1f)
+-                    .focusRequester(syncLineFocusRequester)
+-                    .onFocusChanged { focusState ->
+-                        if (focusState.isFocused) {
+-                            onSyncLineFocused()
+-                        }
+-                    },
+-                colors = CardDefaults.colors(
+-                    containerColor = if (isSyncLineButtonFocused) {
+-                        Color.White.copy(alpha = 0.22f)
+-                    } else {
+-                        Color.White.copy(alpha = 0.11f)
+-                    },
+-                    focusedContainerColor = Color.White.copy(alpha = 0.22f)
+-                ),
+-                shape = CardDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md))
+-            ) {
+-                Box(
+-                    modifier = Modifier
+-                        .fillMaxWidth()
+-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+-                    contentAlignment = Alignment.Center
+-                ) {
+-                    Text(
+-                        text = stringResource(R.string.player_sync_line),
+-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+-                        color = Color.White,
+-                        textAlign = TextAlign.Center,
+-                        maxLines = 1
+-                    )
+-                }
+-            }
+-        }
+-    }
+-}
+-
+-@Composable
+ private fun playbackReportMessage(state: PlaybackReportState): String? = when (state) {
+     PlaybackReportState.Idle -> null
+     PlaybackReportState.Sending -> stringResource(R.string.report_sending)
+@@ -3585,6 +2993,182 @@
+     }
+ }
+
++@Composable
++private fun ErrorOverlay(
++    message: String,
++    showSwitchToMpvAction: Boolean = false,
++    onSwitchToMpv: (() -> Unit)? = null,
++    onRetry: (() -> Unit)? = null,
++    showReportAction: Boolean,
++    reportState: PlaybackReportState,
++    onReport: () -> Unit,
++    onBack: () -> Unit
++) {
++    val exitFocusRequester = remember { FocusRequester() }
++    val reportFocusRequester = remember { FocusRequester() }
++    val mpvFocusRequester = remember { FocusRequester() }
++    val onSwitchMpvAction = onSwitchToMpv.takeIf { showSwitchToMpvAction }
++    val retryFocusRequester = remember { FocusRequester() }
++    val targetFocusRequester = when {
++        onRetry != null -> retryFocusRequester
++        onSwitchMpvAction != null -> mpvFocusRequester
++        else -> exitFocusRequester
++    }
++
++    var targetButtonPlaced by remember(onSwitchMpvAction != null, onRetry != null) { mutableStateOf(false) }
++    var retryFocused by remember { mutableStateOf(false) }
++    var mpvFocused by remember(onSwitchMpvAction != null) { mutableStateOf(false) }
++    var reportFocused by remember(onSwitchMpvAction != null) { mutableStateOf(false) }
++    var exitFocused by remember(onSwitchMpvAction != null) { mutableStateOf(false) }
++    val hasOverlayFocus = retryFocused || mpvFocused || reportFocused || exitFocused
++
++    LaunchedEffect(targetButtonPlaced, onSwitchMpvAction != null, onRetry != null) {
++        if (!targetButtonPlaced) return@LaunchedEffect
++        val focused = targetFocusRequester.requestFocusAfterFrames(frames = 0)
++        if (!focused) {
++            targetFocusRequester.requestFocusAfterFrames(frames = 2)
++        }
++    }
++
++    Box(
++        modifier = Modifier
++            .fillMaxSize()
++            .background(Color.Black.copy(alpha = 0.9f))
++            .zIndex(3f)
++            .onPreviewKeyEvent { event ->
++                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
++                val isDirection = when (event.nativeKeyEvent.keyCode) {
++                    KeyEvent.KEYCODE_DPAD_UP,
++                    KeyEvent.KEYCODE_DPAD_DOWN,
++                    KeyEvent.KEYCODE_DPAD_LEFT,
++                    KeyEvent.KEYCODE_DPAD_RIGHT -> true
++                    else -> false
++                }
++                if (!isDirection || hasOverlayFocus) return@onPreviewKeyEvent false
++                runCatching { targetFocusRequester.requestFocus() }.isSuccess
++            },
++        contentAlignment = Alignment.Center
++    ) {
++        Column(
++            modifier = Modifier.focusGroup(),
++            horizontalAlignment = Alignment.CenterHorizontally,
++            verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.lg)
++        ) {
++            Text(
++                text = stringResource(R.string.player_error_title),
++                style = MaterialTheme.typography.headlineMedium,
++                color = Color.White
++            )
++
++            Text(
++                text = message,
++                style = MaterialTheme.typography.bodyLarge,
++                color = Color.White.copy(alpha = 0.7f),
++                textAlign = TextAlign.Center,
++                modifier = Modifier
++                    .padding(horizontal = NuvioTheme.spacing.xxl)
++                    .semantics { liveRegion = LiveRegionMode.Polite }
++            )
++
++            Spacer(modifier = Modifier.height(NuvioTheme.spacing.lg))
++
++            val reportMessage = playbackReportMessage(reportState)
++            if (showReportAction && reportMessage != null) {
++                Text(
++                    text = reportMessage,
++                    style = MaterialTheme.typography.bodyMedium,
++                    color = when (reportState) {
++                        is PlaybackReportState.Sent -> NuvioTheme.colors.Secondary
++                        PlaybackReportState.Failed, PlaybackReportState.ConsentOff -> Color(0xFFFF8A80)
++                        else -> Color.White.copy(alpha = 0.7f)
++                    },
++                    textAlign = TextAlign.Center,
++                    modifier = Modifier
++                        .padding(horizontal = NuvioTheme.spacing.xxl)
++                        .semantics { liveRegion = LiveRegionMode.Polite }
++                )
++            }
++
++            Row(
++                horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.lg),
++                verticalAlignment = Alignment.CenterVertically
++            ) {
++                if (onRetry != null) {
++                    PlayerOverlayButton(
++                        text = stringResource(R.string.action_retry),
++                        onClick = onRetry,
++                        primary = true,
++                        modifier = Modifier
++                            .focusRequester(retryFocusRequester)
++                            .onPlaced { targetButtonPlaced = true }
++                            .onFocusChanged { retryFocused = it.isFocused }
++                            .focusProperties {
++                                right = when {
++                                    onSwitchMpvAction != null -> mpvFocusRequester
++                                    showReportAction -> reportFocusRequester
++                                    else -> exitFocusRequester
++                                }
++                            }
++                    )
++                }
++                if (onSwitchMpvAction != null) {
++                    PlayerOverlayButton(
++                        text = stringResource(R.string.player_switch_to_mpv),
++                        onClick = onSwitchMpvAction,
++                        primary = true,
++                        modifier = Modifier
++                            .focusRequester(mpvFocusRequester)
++                            .onPlaced { targetButtonPlaced = true }
++                            .onFocusChanged { mpvFocused = it.isFocused }
++                            .focusProperties {
++                                right = if (showReportAction) reportFocusRequester else exitFocusRequester
++                            }
++                    )
++                }
++                if (showReportAction) {
++                    PlayerOverlayButton(
++                        text = when (reportState) {
++                            PlaybackReportState.Sending -> stringResource(R.string.player_report_issue_sending_button)
++                            is PlaybackReportState.Sent -> stringResource(R.string.player_report_issue_sent_button)
++                            else -> stringResource(R.string.player_report_issue)
++                        },
++                        onClick = onReport,
++                        primary = false,
++                        enabled = reportState.canSubmit,
++                        modifier = Modifier
++                            .focusRequester(reportFocusRequester)
++                            .onFocusChanged { reportFocused = it.isFocused }
++                            .focusProperties {
++                                if (onSwitchMpvAction != null) left = mpvFocusRequester
++                                right = exitFocusRequester
++                            }
++                    )
++                }
++                PlayerOverlayButton(
++                    text = stringResource(R.string.player_go_back),
++                    onClick = onBack,
++                    primary = onSwitchMpvAction == null && onRetry == null,
++                    modifier = Modifier
++                        .focusRequester(exitFocusRequester)
++                        .onPlaced {
++                            if (onSwitchMpvAction == null) targetButtonPlaced = true
++                        }
++                        .onFocusChanged { exitFocused = it.isFocused }
++                        .focusProperties {
++                            left = if (showReportAction) {
++                                reportFocusRequester
++                            } else if (onSwitchMpvAction != null) {
++                                mpvFocusRequester
++                            } else {
++                                FocusRequester.Default
++                            }
++                        }
++                )
++            }
++        }
++    }
++}
++
+ @Composable
+ internal fun PlayerOverlayButton(
+     text: String,
+--- a/app/src/main/java/com/nuvio/tv/ui/navigation/Screen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/navigation/Screen.kt
+@@ -4,6 +4,7 @@
+ import java.net.URLEncoder
+ 
+ sealed class Screen(val route: String) {
++    data object PhoneFeeds : Screen("phone_feeds")
+     data object Home : Screen("home")
+     data object Downloads : Screen("downloads")
+     data object Detail : Screen("detail/{itemId}/{itemType}?addonBaseUrl={addonBaseUrl}&returnFocusSeason={returnFocusSeason}&returnFocusEpisode={returnFocusEpisode}&returnToHomeOnBack={returnToHomeOnBack}&heroBackdropUrl={heroBackdropUrl}&playOnLoad={playOnLoad}&manualSelection={manualSelection}") {
+--- a/app/src/main/java/com/nuvio/tv/ui/navigation/NuvioNavHost.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/navigation/NuvioNavHost.kt
+@@ -210,7 +210,11 @@
+             )
+         }
+
+-        composable(Screen.Home.route) {
++        composable(Screen.Home.route) { app.tvcloud.mobile.PhoneHome(navController) }
++        composable(Screen.PhoneFeeds.route) { entry ->
++            val homeOwner = androidx.compose.runtime.remember(entry) {
++                runCatching { navController.getBackStackEntry(Screen.Home.route) }.getOrNull() ?: entry
++            }
+             fun createContinueWatchingRoute(
+                 item: ContinueWatchingItem,
+                 manualSelection: Boolean = false,
+@@ -263,6 +267,7 @@
+             }
+
+             HomeScreen(
++                viewModel = androidx.hilt.navigation.compose.hiltViewModel(homeOwner),
+                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
+                     val heroBackdrop = HeroBackdropState.consumeAndClear()
+                     navController.navigate(
+@@ -1246,6 +1251,13 @@
+         composable(Screen.Search.route) { backStackEntry ->
+             val searchViewModel: com.nuvio.tv.ui.screens.search.SearchViewModel =
+                 androidx.hilt.navigation.compose.hiltViewModel(backStackEntry)
++            androidx.compose.runtime.LaunchedEffect(backStackEntry) {
++                val query = backStackEntry.savedStateHandle.remove<String>("phoneSearch")
++                if (!query.isNullOrBlank()) {
++                    searchViewModel.onEvent(com.nuvio.tv.ui.screens.search.SearchEvent.QueryChanged(query))
++                    searchViewModel.onEvent(com.nuvio.tv.ui.screens.search.SearchEvent.SubmitSearch)
++                }
++            }
+             SearchScreen(
+                 viewModel = searchViewModel,
+                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
+@@ -1335,36 +1347,7 @@
+         }
+
+         composable(Screen.Settings.route) {
+-            SettingsScreen(
+-                showBuiltInHeader = !hideBuiltInHeaders,
+-                onNavigateToAddons = { navController.navigate(Screen.AddonManager.route) },
+-                onNavigateToPlugins = { navController.navigate(Screen.Plugins.route) },
+-                onNavigateToAuthQrSignIn = { navController.navigate(Screen.AuthQrSignIn.route) },
+-                onNavigateToManageProfiles = { navController.navigate(Screen.ManageProfiles.route) },
+-                onNavigateToSupportersContributors = {
+-                    navController.navigate(Screen.SupportersContributors.route)
+-                },
+-                onNavigateToLicensesAttributions = {
+-                    navController.navigate(Screen.LicensesAttributions.route)
+-                },
+-                onNavigateToWatchParty = { navController.navigate(Screen.WatchParty.createRoute()) }
+-            )
+-        }
+-
+-        composable(
+-            route = Screen.WatchParty.route,
+-            arguments = listOf(
+-                navArgument("code") {
+-                    type = NavType.StringType
+-                    defaultValue = ""
+-                }
+-            )
+-        ) { backStackEntry ->
+-            PartyScreen(
+-                initialCode = backStackEntry.arguments?.getString("code").orEmpty(),
+-                onBackPress = { navController.popBackStack() },
+-                onWatch = ::openPartyMedia
+-            )
++            app.tvcloud.mobile.PhoneSettings(navController, onExit = { navController.popBackStack() })
+         }
+
+         composable(Screen.ManageProfiles.route) {
+--- a/app/src/main/java/com/nuvio/tv/MainActivity.kt
++++ b/app/src/main/java/com/nuvio/tv/MainActivity.kt
+@@ -346,6 +346,7 @@
+ 
+     @OptIn(ExperimentalFoundationApi::class)
+     override fun onCreate(savedInstanceState: Bundle?) {
++        app.tvcloud.mobile.MediaCatalog.initialize(applicationContext)
+         installSplashScreen()
+         super.onCreate(savedInstanceState)
+         // A REAL UI launch (not a headless worker/JobService run) — open the recovery gate's
+@@ -393,7 +394,6 @@
+             val authState by authManager.authState.collectAsState()
+             val context = LocalContext.current
+ 
+-            PartyEffects(partyRepository)
+ 
+             val activeProfileId by profileManager.activeProfileId.collectAsState()
+             val startupSplashEnabled by profileManager.startupSplashEnabled.collectAsState()
+@@ -940,9 +940,7 @@
+                             }
+                             is AppDeepLink.Party -> {
+                                 pendingDeepLinkUrl.value = null
+-                                navController.navigate(Screen.WatchParty.createRoute(deepLink.code)) {
+-                                    launchSingleTop = true
+-                                }
++
+                             }
+                             is AppDeepLink.AddonInstall -> {
+                                 navController.navigate(Screen.AddonManager.route) {
+@@ -1095,47 +1093,7 @@
+                         }
+                         Box(modifier = Modifier.fillMaxSize()) {
+                             CompositionLocalProvider(LocalNavViewModelStoreOwner provides navViewModelStoreOwner) {
+-                                if (modernSidebarEnabled) {
+-                                    ModernSidebarScaffold(
+-                                        longPressBackHeld = longPressBackHeld,
+-                                        navController = navController,
+-                                        startDestination = startDestination,
+-                                        currentRoute = currentRoute,
+-                                        rootRoutes = rootRoutes,
+-                                        drawerItems = drawerItems,
+-                                        selectedDrawerRoute = selectedDrawerRoute,
+-                                        selectedDrawerItem = selectedDrawerItem,
+-                                        sidebarCollapsed = sidebarCollapsed,
+-                                        modernSidebarBlurEnabled = modernSidebarBlurEnabled,
+-                                        hideBuiltInHeaders = hideBuiltInHeadersForFloatingPill,
+-                                        activeProfileName = activeProfile?.name ?: "",
+-                                        activeProfileColorHex = activeProfile?.avatarColorHex ?: "#1E88E5",
+-                                        activeProfileAvatarImageUrl = activeProfileAvatarImageUrl,
+-                                        showProfileSelector = profiles.size > 1,
+-                                        onSwitchProfile = handleSwitchProfile,
+-                                        onNavigate = { optimisticRoute = it },
+-                                        onExitApp = handleExitApp
+-                                    )
+-                                } else {
+-                                    LegacySidebarScaffold(
+-                                        longPressBackHeld = longPressBackHeld,
+-                                        navController = navController,
+-                                        startDestination = startDestination,
+-                                        currentRoute = currentRoute,
+-                                        rootRoutes = rootRoutes,
+-                                        drawerItems = drawerItems,
+-                                        selectedDrawerRoute = selectedDrawerRoute,
+-                                        sidebarCollapsed = sidebarCollapsed,
+-                                        hideBuiltInHeaders = false,
+-                                        activeProfileName = activeProfile?.name ?: "",
+-                                        activeProfileColorHex = activeProfile?.avatarColorHex ?: "#1E88E5",
+-                                        activeProfileAvatarImageUrl = activeProfileAvatarImageUrl,
+-                                        showProfileSelector = profiles.size > 1,
+-                                        onSwitchProfile = handleSwitchProfile,
+-                                        onNavigate = { optimisticRoute = it },
+-                                        onExitApp = handleExitApp
+-                                    )
+-                                }
++                                app.tvcloud.mobile.PhoneNavigation(navController, startDestination, currentRoute, handleSwitchProfile)
+                             }
+ 
+                             val autoNextOverlay by externalPlaybackTracker.autoNextOverlay.collectAsState()
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -54,7 +54,7 @@
+         android:name=".NuvioApplication"
+         android:allowBackup="false"
+         android:banner="@mipmap/banner"
+-        android:icon="@mipmap/ic_launcher"
++        android:icon="@drawable/ic_tvcloud"
+         android:label="@string/app_name"
+         android:extractNativeLibs="true"
+         android:usesCleartextTraffic="true"
+@@ -139,17 +139,6 @@
+ 
+                 <data android:scheme="stremio" />
+             </intent-filter>
+-            <!-- Watch party invites (QR / shared link). Verification needs tuvora.co/.well-known/assetlinks.json. -->
+-            <intent-filter android:autoVerify="true">
+-                <action android:name="android.intent.action.VIEW" />
+-
+-                <category android:name="android.intent.category.DEFAULT" />
+-                <category android:name="android.intent.category.BROWSABLE" />
+-
+-                <data android:scheme="https" />
+-                <data android:host="tuvora.co" />
+-                <data android:pathPrefix="/party/" />
+-            </intent-filter>
+         </activity>
+ 
+         <activity
+@@ -158,14 +147,13 @@
+             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|layoutDirection|fontScale|locale"
+             android:enabled="true"
+             android:exported="true"
+-            android:icon="@mipmap/ic_launcher"
+-            android:label="@string/app_name"
+-            android:launchMode="singleTop"
+-            android:theme="@style/Theme.MyApplication.Launcher">
+-            <intent-filter>
+-                <action android:name="android.intent.action.MAIN" />
+-                <category android:name="android.intent.category.LAUNCHER" />
+-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
++            android:icon="@drawable/ic_tvcloud"
++            android:label="@string/app_name"
++            android:launchMode="singleTop"
++            android:theme="@style/Theme.MyApplication.Launcher">
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
+         </activity>
+ 
+@@ -182,7 +170,6 @@
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+             </intent-filter>
+         </activity>
+ 
+@@ -199,7 +186,6 @@
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+             </intent-filter>
+         </activity>
+ 
+@@ -216,7 +202,6 @@
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+             </intent-filter>
+         </activity>
+ 
+@@ -233,7 +218,6 @@
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+             </intent-filter>
+         </activity>
+ 
+@@ -250,7 +234,6 @@
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+             </intent-filter>
+         </activity>
+ 
+--- a/app/src/main/java/com/nuvio/tv/core/party/PartyRepository.kt
++++ b/app/src/main/java/com/nuvio/tv/core/party/PartyRepository.kt
+@@ -82,7 +82,7 @@
+     private val _sharedStream = MutableStateFlow<PartyStream?>(null)
+     val sharedStream: StateFlow<PartyStream?> = _sharedStream.asStateFlow()
+ 
+-    private val _available = MutableStateFlow(serverConfiguration.capabilities.watchParty)
++    private val _available = MutableStateFlow(false)
+     val available: StateFlow<Boolean> = _available.asStateFlow()
+ 
+     private val _chatAvailable = MutableStateFlow(false)
+@@ -135,24 +135,6 @@
+     fun nowMs(): Long = clock.nowMs()
+ 
+     fun refreshAvailability() {
+-        scope.launch {
+-            val capability = serverConfiguration.capabilities.watchParty
+-            if (!capability) return@launch
+-            val probe = try {
+-                PartyAvailabilityPolicy.classifyBody(api.enabledBody())
+-            } catch (error: CancellationException) {
+-                throw error
+-            } catch (error: PostgrestRestException) {
+-                Log.w(TAG, "Watch party availability check failed (${error.code})")
+-                PartyAvailabilityPolicy.classifyFailure(error.code, error.statusCode)
+-            } catch (error: Throwable) {
+-                Log.w(TAG, "Watch party availability check failed", error)
+-                PartyAvailabilityProbe.Unreachable
+-            }
+-            val enabled = PartyAvailabilityPolicy.next(capability, _available.value, probe)
+-            _available.value = enabled
+-            if (!enabled) finish(PartyEvent.Ended)
+-        }
+     }
+ 
+     private suspend fun probeChat(party: ActiveParty) {
+--- a/app/src/main/java/com/nuvio/tv/core/torrent/TorrentSettings.kt
++++ b/app/src/main/java/com/nuvio/tv/core/torrent/TorrentSettings.kt
+@@ -71,6 +71,10 @@
+         )
+     }
+ 
++    suspend fun enableForPlayback() {
++        context.torrentDataStore.edit { it[Keys.P2P_ENABLED] = true }
++    }
++
+     fun setP2pEnabled(enabled: Boolean) {
+         scope.launch {
+             context.torrentDataStore.edit { it[Keys.P2P_ENABLED] = enabled }
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsScreen.kt
+@@ -105,7 +105,7 @@
+ import kotlinx.coroutines.flow.map
+ import kotlin.math.roundToInt
+
+-private enum class IntegrationSettingsSection {
++internal enum class IntegrationSettingsSection {
+     Hub,
+     Debrid,
+     Tmdb,
+@@ -155,7 +155,7 @@
+ }
+
+ @Composable
+-private fun settingsSectionSpec(category: SettingsCategory): SettingsSectionSpec = when (category) {
++internal fun settingsSectionSpec(category: SettingsCategory): SettingsSectionSpec = when (category) {
+     SettingsCategory.ACCOUNT -> SettingsSectionSpec(category, stringResource(R.string.settings_account), Icons.Default.Person, destination = SettingsSectionDestination.Inline)
+     SettingsCategory.PROFILES -> SettingsSectionSpec(category, stringResource(R.string.settings_profiles), Icons.Default.People, destination = SettingsSectionDestination.Inline)
+     SettingsCategory.WATCH_PARTY -> SettingsSectionSpec(category, stringResource(R.string.party_title), Icons.Rounded.Groups, destination = SettingsSectionDestination.Inline)
+@@ -221,7 +221,7 @@
+     val visibleSections = visibleCategories.map { category -> settingsSectionSpec(category) }
+
+     val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+-    val isHorizonStyle = NuvioTheme.settingsUiStyle == SettingsUiStyle.HORIZON
++    val isHorizonStyle = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600 || NuvioTheme.settingsUiStyle == SettingsUiStyle.HORIZON
+     var selectedCategory by rememberSaveable {
+         mutableStateOf(
+             visibleSections.firstOrNull()?.category ?: SettingsCategory.APPEARANCE
+@@ -839,7 +839,7 @@
+ }
+
+ @Composable
+-private fun SettingsDetailPane(
++internal fun SettingsDetailPane(
+     selectedCategory: SettingsCategory,
+     isEssentialMode: Boolean,
+     allowDetailAutofocus: Boolean,
+@@ -1103,10 +1103,11 @@
+     // Store builds compile Debrid out: its hub row is not rendered, and a stale Debrid selection
+     // falls back to the hub so no focus requester ever points at the removed row.
+     val debridAvailable = AppFeaturePolicy.debridEnabled
+-    val selectedSection = if (!debridAvailable && requestedSection == IntegrationSettingsSection.Debrid) {
+-        IntegrationSettingsSection.Hub
+-    } else {
+-        requestedSection
++    val tmdbAvailable = com.nuvio.tv.BuildConfig.TMDB_API_KEY.isNotBlank()
++    val selectedSection = when (requestedSection) {
++        IntegrationSettingsSection.Debrid -> if (debridAvailable) requestedSection else IntegrationSettingsSection.Hub
++        IntegrationSettingsSection.Tmdb -> if (tmdbAvailable) requestedSection else IntegrationSettingsSection.Hub
++        else -> requestedSection
+     }
+     BackHandler(enabled = selectedSection != IntegrationSettingsSection.Hub) {
+         onSelectSection(IntegrationSettingsSection.Hub)
+@@ -1168,7 +1169,7 @@
+                                     )
+                                 }
+                             }
+-                            item(key = "integration_hub_tmdb") {
++                            if (tmdbAvailable) item(key = "integration_hub_tmdb") {
+                                 SettingsActionRow(
+                                     title = "TMDB",
+                                     subtitle = stringResource(R.string.settings_tmdb_subtitle),
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/AudioSelectionOverlay.kt
+@@ -214,7 +214,7 @@
+                         onTrackSelected = onTrackSelected
+                     )
+                 }
+-                Column(modifier = Modifier.width(268.dp)) {
++                Column(modifier = Modifier.width((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 0.36f).dp.coerceAtMost(268.dp))) {
+                     AudioControlsContent(
+                         audioDelayMs = audioDelayMs,
+                         audioAmplificationDb = audioAmplificationDb,
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerInitialization.kt
+@@ -694,13 +694,14 @@
+                 libassPipelineOverrideForCurrentStream != null -> libassPipelineOverrideForCurrentStream == true
+                 else -> true
+             }
++            val subtitleRenderMode = if (hdrSubtitleOverlayForCurrentStream) LibassRenderMode.OVERLAY else playerSettings.effectiveLibassRenderMode
+             // The new libass module always uses the SurfaceView overlay pipeline.
+             // The old AssRenderType conversion is no longer needed.
+             _uiState.update {
+                 it.copy(
+                     useLibass = useLibass,
+                     libassRenderType = playerSettings.libassRenderType,
+-                    libassRenderMode = playerSettings.effectiveLibassRenderMode
++                    libassRenderMode = subtitleRenderMode
+                 )
+             }
+             // ── Track Selector Setup ──
+@@ -743,7 +744,7 @@
+                                             val isAtMost1080p = format.width <= 1920 && format.height <= 1080
+                                             val codecs = format.codecs?.lowercase() ?: ""
+                                             val is10Bit = codecs.contains("main10") || codecs.contains("hevc.2") || codecs.contains("hev2")
+-                                            val isHdr = format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084
++                                            val isHdr = format.isHdrVideoFormat()
+                                             val isStandard8Bit = !is10Bit && !isHdr
+
+                                             Log.d("NuvioTrackSelector", "Conditions for id=${format.id}: isAvcOrHevc=$isAvcOrHevc, isAtMost1080p=$isAtMost1080p, isStandard8Bit=$isStandard8Bit")
+@@ -1103,7 +1104,7 @@
+                     // code runs again with hasDetectedAssSsaTrackForCurrentStream == true.
+                     // This avoids DVFP overhead on non-ASS content.
+                     val shouldApplyEffects = hasDetectedAssSsaTrackForCurrentStream &&
+-                        playerSettings.effectiveLibassRenderMode != LibassRenderMode.OVERLAY
++                        subtitleRenderMode != LibassRenderMode.OVERLAY
+                     if (shouldApplyEffects) {
+                         val effect = com.nuvio.tv.libass.media.effect.AssVideoEffectAsync(handler)
+                         activeAssVideoEffect = effect
+@@ -1998,9 +1999,7 @@
+         currentStreamDescription?.let { appendLine(it) }
+         append(title)
+     }
+-    val isHdrOrDv = Regex("""(?i)\b(hdr|hdr10\+?|dv|dolby\s*vision)\b""").containsMatchIn(streamMetadataText)
+-
+-    return if (isHdrOrDv) {
++    return if (app.tvcloud.mobile.hdrSourceLabel(streamMetadataText) != null) {
+         InternalPlayerEngine.EXOPLAYER
+     } else {
+         val hasAnimeId = currentVideoId?.startsWith("kitsu:") == true ||
+@@ -2122,6 +2121,7 @@
+         libassPipelineOverrideForCurrentStream = null
+         libassPipelineSwitchInFlight = false
+         hasDetectedAssSsaTrackForCurrentStream = false
++        hdrSubtitleOverlayForCurrentStream = false
+     }
+     resetAddonSubtitleStateForNewStream()
+     return prepareStartupSubtitles()
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsDesignSystem.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsDesignSystem.kt
+@@ -225,24 +225,7 @@
+     classicContainer: Boolean = true,
+     content: @Composable ColumnScope.() -> Unit
+ ) {
+-    Box(
+-        modifier = Modifier
+-            .fillMaxSize()
+-            .padding(horizontal = NuvioTheme.spacing.screen.horizontal, vertical = NuvioTheme.spacing.screen.vertical)
+-    ) {
+-        SettingsWorkspaceSurface(
+-            modifier = Modifier
+-                .fillMaxSize(),
+-            classicContainer = classicContainer
+-        ) {
+-            Column(
+-                modifier = Modifier.fillMaxSize(),
+-                verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.lg)
+-            ) {
+-                content()
+-            }
+-        }
+-    }
++    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp), content = content)
+ }
+
+ @Composable
+@@ -609,56 +592,9 @@
+     subtitle: String,
+     modifier: Modifier = Modifier
+ ) {
+-    when (NuvioTheme.settingsUiStyle) {
+-        SettingsUiStyle.ZEN -> Column(
+-            modifier = modifier
+-                .fillMaxWidth()
+-                .padding(start = settingsHeaderInset(), bottom = NuvioTheme.spacing.sm),
+-            verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+-        ) {
+-            Text(
+-                text = title,
+-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+-                color = NuvioTheme.colors.TextPrimary
+-            )
+-            Text(
+-                text = subtitle,
+-                style = MaterialTheme.typography.bodyMedium,
+-                color = NuvioTheme.colors.TextTertiary
+-            )
+-        }
+-        SettingsUiStyle.HORIZON -> Column(
+-            modifier = modifier
+-                .fillMaxWidth()
+-                .padding(start = settingsHeaderInset(), bottom = NuvioTheme.spacing.sm),
+-            verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)
+-        ) {
+-            Text(
+-                text = title,
+-                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.SemiBold),
+-                color = NuvioTheme.colors.TextPrimary
+-            )
+-            Text(
+-                text = subtitle,
+-                style = MaterialTheme.typography.bodyMedium,
+-                color = NuvioTheme.colors.TextSecondary
+-            )
+-        }
+-        SettingsUiStyle.CLASSIC -> Column(
+-            modifier = modifier.fillMaxWidth(),
+-            verticalArrangement = Arrangement.spacedBy(6.dp)
+-        ) {
+-            Text(
+-                text = title,
+-                style = MaterialTheme.typography.headlineMedium,
+-                color = NuvioTheme.colors.TextPrimary
+-            )
+-            Text(
+-                text = subtitle,
+-                style = MaterialTheme.typography.bodyMedium,
+-                color = NuvioTheme.colors.TextSecondary
+-            )
+-        }
++    Column(modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp)) {
++        Text(title, style = MaterialTheme.typography.titleLarge, color = NuvioTheme.colors.TextPrimary)
++        if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = NuvioTheme.colors.TextSecondary)
+     }
+ }
+
+@@ -669,70 +605,10 @@
+     subtitle: String? = null,
+     content: @Composable ColumnScope.() -> Unit
+ ) {
+-    when (NuvioTheme.settingsUiStyle) {
+-        SettingsUiStyle.ZEN, SettingsUiStyle.HORIZON -> Column(
+-            modifier = modifier
+-                .fillMaxWidth()
+-                .padding(top = NuvioTheme.spacing.xs),
+-            verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+-        ) {
+-            if (!title.isNullOrBlank()) {
+-                Text(
+-                    text = title.uppercase(),
+-                    style = MaterialTheme.typography.labelMedium,
+-                    letterSpacing = 1.2.sp,
+-                    color = NuvioTheme.colors.TextTertiary,
+-                    modifier = Modifier.padding(start = NuvioTheme.spacing.lg)
+-                )
+-            }
+-            if (!subtitle.isNullOrBlank()) {
+-                Text(
+-                    text = subtitle,
+-                    style = MaterialTheme.typography.bodySmall,
+-                    color = NuvioTheme.colors.TextTertiary.copy(alpha = 0.8f),
+-                    modifier = Modifier.padding(start = NuvioTheme.spacing.lg)
+-                )
+-            }
+-            Column(
+-                modifier = Modifier
+-                    .fillMaxWidth()
+-                    .clip(settingsGroupShape())
+-                    .background(NuvioTheme.colors.BackgroundCard.copy(alpha = 0.55f))
+-                    .padding(NuvioTheme.spacing.sm),
+-                verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xxs)
+-            ) {
+-                content()
+-            }
+-        }
+-        SettingsUiStyle.CLASSIC -> Column(
+-            modifier = modifier
+-                .fillMaxWidth()
+-                .clip(settingsGroupShape())
+-                .background(NuvioTheme.colors.BackgroundCard)
+-                .border(
+-                    width = NuvioTheme.spacing.hairline,
+-                    color = NuvioTheme.colors.Border,
+-                    shape = settingsGroupShape()
+-                )
+-                .padding(14.dp),
+-            verticalArrangement = Arrangement.spacedBy(10.dp)
+-        ) {
+-            if (!title.isNullOrBlank()) {
+-                Text(
+-                    text = title,
+-                    style = MaterialTheme.typography.titleMedium,
+-                    color = NuvioTheme.colors.TextPrimary
+-                )
+-            }
+-            if (!subtitle.isNullOrBlank()) {
+-                Text(
+-                    text = subtitle,
+-                    style = MaterialTheme.typography.bodySmall,
+-                    color = NuvioTheme.colors.TextSecondary
+-                )
+-            }
+-            content()
+-        }
++    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
++        if (!title.isNullOrBlank()) Text(title, color = NuvioTheme.colors.Primary, style = MaterialTheme.typography.labelLarge)
++        if (!subtitle.isNullOrBlank()) Text(subtitle, color = NuvioTheme.colors.TextSecondary, style = MaterialTheme.typography.bodySmall)
++        content()
+     }
+ }
+
+@@ -749,79 +625,8 @@
+     titleTrailingIconTint: Color = NuvioTheme.colors.TextPrimary,
+     expandSubtitleOnFocus: Boolean = false
+ ) {
+-    val contentAlpha = if (enabled) 1f else 0.4f
+-    var isFocused by remember { mutableStateOf(false) }
+-
+-    Card(
+-        onClick = {
+-            if (enabled) onToggle()
+-        },
+-        modifier = modifier
+-            .fillMaxWidth()
+-            .heightIn(min = 62.dp)
+-            .focusProperties { canFocus = enabled }
+-            .semantics {
+-                if (!enabled) disabled()
+-                role = Role.Switch
+-                toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+-            }
+-            .onFocusChanged { state ->
+-                val nowFocused = state.isFocused
+-                if (isFocused != nowFocused) {
+-                    isFocused = nowFocused
+-                    if (nowFocused) onFocused()
+-                }
+-            },
+-        colors = settingsRowColors(),
+-        border = settingsRowBorder(contentAlpha),
+-        shape = CardDefaults.shape(settingsRowShape()),
+-        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+-    ) {
+-        Row(
+-            modifier = Modifier
+-                .fillMaxWidth()
+-                .padding(horizontal = 18.dp, vertical = NuvioTheme.spacing.md),
+-            verticalAlignment = Alignment.CenterVertically,
+-            horizontalArrangement = Arrangement.SpaceBetween
+-        ) {
+-            Column(modifier = Modifier.weight(1f)) {
+-                Row(verticalAlignment = Alignment.CenterVertically) {
+-                    Text(
+-                        text = title,
+-                        style = MaterialTheme.typography.bodyLarge,
+-                        color = NuvioTheme.colors.TextPrimary.copy(alpha = contentAlpha),
+-                        maxLines = 1,
+-                        overflow = TextOverflow.Ellipsis,
+-                        modifier = Modifier.weight(1f, fill = false)
+-                    )
+-                    if (titleTrailingIcon != null) {
+-                        Spacer(modifier = Modifier.width(NuvioTheme.spacing.sm))
+-                        Icon(
+-                            imageVector = titleTrailingIcon,
+-                            contentDescription = null,
+-                            tint = titleTrailingIconTint.copy(alpha = contentAlpha),
+-                            modifier = Modifier.size(NuvioTheme.spacing.lg)
+-                        )
+-                    }
+-                }
+-                if (!subtitle.isNullOrBlank()) {
+-                    Spacer(modifier = Modifier.height(NuvioTheme.spacing.xxs))
+-                    Text(
+-                        text = subtitle,
+-                        style = MaterialTheme.typography.bodySmall,
+-                        color = NuvioTheme.colors.TextSecondary.copy(alpha = contentAlpha),
+-                        maxLines = if (expandSubtitleOnFocus && isFocused) 8 else 3,
+-                        overflow = TextOverflow.Ellipsis
+-                    )
+-                }
+-            }
+-            Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
+-            SettingsTogglePill(
+-                checked = checked,
+-                enabled = enabled
+-            )
+-        }
+-    }
++    app.tvcloud.mobile.PhonePreferenceRow(title, subtitle, null, enabled, modifier, checked, onToggle,
++        onFocused, titleIcon = titleTrailingIcon, titleTint = titleTrailingIconTint)
+ }
+
+ @Composable
+@@ -841,105 +646,8 @@
+     leadingArtworkSize: Dp = NuvioTheme.spacing.xl,
+     valueColor: Color = NuvioTheme.colors.TextSecondary
+ ) {
+-    val contentAlpha = if (enabled) 1f else 0.4f
+-    var isFocused by remember { mutableStateOf(false) }
+-
+-    Card(
+-        onClick = { if (enabled) onClick() },
+-        modifier = modifier
+-            .padding(top = NuvioTheme.spacing.xxs, bottom = NuvioTheme.spacing.xxs)
+-            .fillMaxWidth()
+-            .focusProperties { canFocus = enabled }
+-            .semantics {
+-                if (!enabled) disabled()
+-                role = Role.Button
+-            }
+-            .onFocusChanged { state ->
+-                val nowFocused = state.isFocused
+-                if (isFocused != nowFocused) {
+-                    isFocused = nowFocused
+-                    if (nowFocused) onFocused()
+-                }
+-            },
+-        colors = settingsRowColors(),
+-        border = settingsRowBorder(contentAlpha),
+-        shape = CardDefaults.shape(settingsRowShape()),
+-        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+-    ) {
+-        Row(
+-            modifier = Modifier
+-                .fillMaxWidth()
+-                .heightIn(min = 62.dp)
+-                .padding(horizontal = 18.dp, vertical = NuvioTheme.spacing.md),
+-            verticalAlignment = Alignment.CenterVertically
+-        ) {
+-            if (leadingRawIconRes != null) {
+-                Image(
+-                    painter = rememberRawSvgPainter(leadingRawIconRes, leadingArtworkSize),
+-                    contentDescription = null,
+-                    modifier = Modifier
+-                        .size(leadingArtworkSize)
+-                        .alpha(contentAlpha),
+-                    contentScale = ContentScale.Fit
+-                )
+-                Spacer(modifier = Modifier.width(NuvioTheme.spacing.lg))
+-            } else if (leadingIcon != null) {
+-                SettingsRowLeadingIcon(icon = leadingIcon, enabled = enabled, focused = isFocused)
+-                Spacer(modifier = Modifier.width(NuvioTheme.spacing.lg))
+-            }
+-            Column(modifier = Modifier.weight(1f)) {
+-                Row(verticalAlignment = Alignment.CenterVertically) {
+-                    Text(
+-                        text = title,
+-                        style = MaterialTheme.typography.bodyLarge,
+-                        color = NuvioTheme.colors.TextPrimary.copy(alpha = contentAlpha),
+-                        maxLines = 1,
+-                        overflow = TextOverflow.Ellipsis,
+-                        modifier = Modifier.weight(1f, fill = false)
+-                    )
+-                    if (titleTrailingIcon != null) {
+-                        Spacer(modifier = Modifier.width(NuvioTheme.spacing.sm))
+-                        Icon(
+-                            imageVector = titleTrailingIcon,
+-                            contentDescription = null,
+-                            tint = titleTrailingIconTint.copy(alpha = contentAlpha),
+-                            modifier = Modifier.size(NuvioTheme.spacing.lg)
+-                        )
+-                    }
+-                }
+-                if (!subtitle.isNullOrBlank()) {
+-                    Spacer(modifier = Modifier.height(NuvioTheme.spacing.xxs))
+-                    Text(
+-                        text = subtitle,
+-                        style = MaterialTheme.typography.bodySmall,
+-                        color = NuvioTheme.colors.TextSecondary.copy(alpha = contentAlpha),
+-                        maxLines = 3,
+-                        overflow = TextOverflow.Ellipsis
+-                    )
+-                }
+-            }
+-
+-            if (!value.isNullOrBlank()) {
+-                Spacer(modifier = Modifier.width(10.dp))
+-                Text(
+-                    text = value,
+-                    style = MaterialTheme.typography.labelLarge,
+-                    color = valueColor.copy(alpha = contentAlpha),
+-                    maxLines = 1,
+-                    overflow = TextOverflow.Ellipsis,
+-                    modifier = Modifier.widthIn(max = 260.dp)
+-                )
+-            }
+-
+-            Spacer(modifier = Modifier.width(10.dp))
+-            Icon(
+-                imageVector = trailingIcon,
+-                contentDescription = null,
+-                tint = NuvioTheme.colors.TextTertiary.copy(alpha = contentAlpha),
+-                modifier = Modifier.size(18.dp)
+-            )
+-        }
+-    }
++    app.tvcloud.mobile.PhonePreferenceRow(title, subtitle, value, enabled, modifier, null, onClick,
++        onFocused, trailingIcon, titleTrailingIcon, titleTrailingIconTint, leadingIcon, leadingRawIconRes, leadingArtworkSize, valueColor)
+ }
+
+ @Composable
+@@ -953,98 +661,8 @@
+     width: Dp = 420.dp,
+     maxHeight: Dp = 320.dp
+ ) {
+-    val focusRequester = remember { FocusRequester() }
+-    val focusedIndex = options.indexOfFirst { it.value == selectedValue }
+-        .let { if (it >= 0) it else 0 }
+-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = focusedIndex)
+-
+-    LaunchedEffect(focusedIndex) {
+-        focusRequester.requestFocusAfterFrames()
+-    }
+-
+-    NuvioDialog(
+-        onDismiss = onDismiss,
+-        title = title,
+-        subtitle = subtitle,
+-        width = width,
+-        suppressFirstKeyUp = false
+-    ) {
+-        Box(
+-            modifier = Modifier
+-                .fillMaxWidth()
+-                .heightIn(max = maxHeight)
+-        ) {
+-            LazyColumn(
+-                state = listState,
+-                verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
+-                contentPadding = PaddingValues(vertical = NuvioTheme.spacing.xs)
+-            ) {
+-                itemsIndexed(
+-                    items = options,
+-                    key = { index, option -> "$index-${option.value}" }
+-                ) { index, option ->
+-                    val isSelected = option.value == selectedValue
+-                    Card(
+-                        onClick = { onOptionSelected(option.value) },
+-                        modifier = Modifier
+-                            .fillMaxWidth()
+-                            .then(if (index == focusedIndex) Modifier.focusRequester(focusRequester) else Modifier)
+-                            .semantics {
+-                                role = Role.RadioButton
+-                                this.selected = isSelected
+-                            },
+-                        colors = CardDefaults.colors(
+-                            containerColor = if (isSelected) NuvioTheme.colors.FocusBackground else NuvioTheme.colors.BackgroundCard,
+-                            focusedContainerColor = NuvioTheme.colors.FocusBackground
+-                        ),
+-                        shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
+-                        scale = CardDefaults.scale(focusedScale = 1f)
+-                    ) {
+-                        Row(
+-                            modifier = Modifier
+-                                .fillMaxWidth()
+-                                .padding(NuvioTheme.spacing.lg),
+-                            verticalAlignment = Alignment.CenterVertically
+-                        ) {
+-                            Column(modifier = Modifier.weight(1f)) {
+-                                Text(
+-                                    text = option.title,
+-                                    color = if (isSelected) NuvioTheme.colors.Primary else NuvioTheme.colors.TextPrimary,
+-                                    style = MaterialTheme.typography.bodyLarge,
+-                                    fontFamily = option.titleFontFamily
+-                                )
+-                                if (!option.description.isNullOrBlank()) {
+-                                    Spacer(modifier = Modifier.height(NuvioTheme.spacing.xs))
+-                                    Text(
+-                                        text = option.description,
+-                                        color = NuvioTheme.colors.TextSecondary,
+-                                        style = MaterialTheme.typography.bodySmall
+-                                    )
+-                                }
+-                            }
+-                            if (!option.trailing.isNullOrBlank()) {
+-                                Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
+-                                Text(
+-                                    text = option.trailing,
+-                                    style = MaterialTheme.typography.bodySmall,
+-                                    color = NuvioTheme.colors.TextSecondary
+-                                )
+-                            }
+-                            if (isSelected) {
+-                                Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
+-                                Icon(
+-                                    imageVector = Icons.Default.Check,
+-                                    contentDescription = null,
+-                                    tint = NuvioTheme.colors.Primary,
+-                                    modifier = Modifier.size(20.dp)
+-                                )
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-    }
++    app.tvcloud.mobile.PhoneChoiceSheet(title, subtitle, options, listOf(selectedValue), onDismiss,
++        { onOptionSelected(it.single()) }, multiple = false)
+ }
+
+ @Composable
+@@ -1059,115 +677,8 @@
+     maxHeight: Dp = 420.dp,
+     maxSelections: Int? = null
+ ) {
+-    val focusRequester = remember { FocusRequester() }
+-    val selected = remember(selectedValues) { mutableStateListOf<T>().also { it.addAll(selectedValues) } }
+-    val firstSelectedIndex = options.indexOfFirst { option -> selectedValues.contains(option.value) }
+-        .let { if (it >= 0) it else 0 }
+-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = firstSelectedIndex)
+-
+-    LaunchedEffect(firstSelectedIndex) {
+-        focusRequester.requestFocusAfterFrames()
+-    }
+-
+-    NuvioDialog(
+-        onDismiss = onDismiss,
+-        title = title,
+-        subtitle = subtitle,
+-        width = width,
+-        suppressFirstKeyUp = false
+-    ) {
+-        Column(
+-            modifier = Modifier
+-                .fillMaxWidth()
+-                .heightIn(max = maxHeight),
+-            verticalArrangement = Arrangement.spacedBy(14.dp)
+-        ) {
+-            Box(
+-                modifier = Modifier
+-                    .fillMaxWidth()
+-                    .weight(1f, fill = false)
+-            ) {
+-                LazyColumn(
+-                    state = listState,
+-                    verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
+-                    contentPadding = PaddingValues(vertical = NuvioTheme.spacing.xs)
+-                ) {
+-                    itemsIndexed(
+-                        items = options,
+-                        key = { index, option -> "$index-${option.value}" }
+-                    ) { index, option ->
+-                        val isSelected = selected.contains(option.value)
+-                        Card(
+-                            onClick = {
+-                                if (isSelected) {
+-                                    selected.remove(option.value)
+-                                } else if (maxSelections == null || selected.size < maxSelections) {
+-                                    selected.add(option.value)
+-                                }
+-                            },
+-                            modifier = Modifier
+-                                .fillMaxWidth()
+-                                .then(if (index == firstSelectedIndex) Modifier.focusRequester(focusRequester) else Modifier)
+-                                .semantics {
+-                                    role = Role.Checkbox
+-                                    toggleableState = if (isSelected) ToggleableState.On else ToggleableState.Off
+-                                },
+-                            colors = CardDefaults.colors(
+-                                containerColor = if (isSelected) NuvioTheme.colors.FocusBackground else NuvioTheme.colors.BackgroundCard,
+-                                focusedContainerColor = NuvioTheme.colors.FocusBackground
+-                            ),
+-                            shape = CardDefaults.shape(RoundedCornerShape(10.dp)),
+-                            scale = CardDefaults.scale(focusedScale = 1f)
+-                        ) {
+-                            Row(
+-                                modifier = Modifier
+-                                    .fillMaxWidth()
+-                                    .padding(NuvioTheme.spacing.lg),
+-                                verticalAlignment = Alignment.CenterVertically
+-                            ) {
+-                                Column(modifier = Modifier.weight(1f)) {
+-                                    Text(
+-                                        text = option.title,
+-                                        color = if (isSelected) NuvioTheme.colors.Primary else NuvioTheme.colors.TextPrimary,
+-                                        style = MaterialTheme.typography.bodyLarge,
+-                                        fontFamily = option.titleFontFamily
+-                                    )
+-                                    if (!option.description.isNullOrBlank()) {
+-                                        Spacer(modifier = Modifier.height(NuvioTheme.spacing.xs))
+-                                        Text(
+-                                            text = option.description,
+-                                            color = NuvioTheme.colors.TextSecondary,
+-                                            style = MaterialTheme.typography.bodySmall
+-                                        )
+-                                    }
+-                                }
+-                                if (isSelected) {
+-                                    Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
+-                                    Icon(
+-                                        imageVector = Icons.Default.Check,
+-                                        contentDescription = null,
+-                                        tint = NuvioTheme.colors.Primary,
+-                                        modifier = Modifier.size(20.dp)
+-                                    )
+-                                }
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-            SettingsDialogActionRow {
+-                SettingsDialogActionButton(
+-                    text = stringResource(R.string.action_clear),
+-                    onClick = { selected.clear() }
+-                )
+-                SettingsDialogActionButton(
+-                    text = stringResource(R.string.action_save),
+-                    onClick = { onValuesSelected(options.map { it.value }.filter { selected.contains(it) }) },
+-                    primary = true
+-                )
+-            }
+-        }
+-    }
++    app.tvcloud.mobile.PhoneChoiceSheet(title, subtitle, options, selectedValues, onDismiss,
++        onValuesSelected, multiple = true, limit = maxSelections)
+ }
+
+ @Composable
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsValueRows.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsValueRows.kt
+@@ -73,19 +73,17 @@
+     enabled: Boolean = true,
+     modifier: Modifier = Modifier
+ ) {
+-    val span = (maxValue - minValue).toFloat()
+-    val progress = if (span > 0f) (value - minValue).toFloat() / span else 0f
+
+     SliderSettingsItemLayout(
+         title = title,
+         valueText = valueText,
+         subtitle = subtitle,
+         enabled = enabled,
+-        progressFraction = progress,
++        steps = ((maxValue - minValue) / step.coerceAtLeast(1) - 1).coerceAtLeast(0),
+         sliderValue = value.toFloat(),
+         sliderRange = minValue.toFloat()..maxValue.toFloat(),
+         onSliderProgressChange = { target ->
+-            val newValue = target.roundToInt().coerceIn(minValue, maxValue)
++            val newValue = if (target >= maxValue) maxValue else (minValue + ((target - minValue) / step.coerceAtLeast(1)).roundToInt() * step).coerceIn(minValue, maxValue)
+             if (newValue != value) onValueChange(newValue)
+         },
+         onDecrease = {
+@@ -117,14 +115,13 @@
+
+     val index = values.indexOf(selected).coerceAtLeast(0)
+     val lastIndex = values.lastIndex
+-    val progress = if (lastIndex > 0) index.toFloat() / lastIndex.toFloat() else 0f
+
+     SliderSettingsItemLayout(
+         title = title,
+         valueText = valueText,
+         subtitle = subtitle,
+         enabled = enabled,
+-        progressFraction = progress,
++        steps = (lastIndex - 1).coerceAtLeast(0),
+         sliderValue = index.toFloat(),
+         sliderRange = 0f..lastIndex.toFloat(),
+         onSliderProgressChange = { target ->
+@@ -150,7 +147,7 @@
+     valueText: String,
+     subtitle: String?,
+     enabled: Boolean,
+-    progressFraction: Float,
++    steps: Int,
+     sliderValue: Float,
+     sliderRange: ClosedFloatingPointRange<Float>,
+     onSliderProgressChange: (Float) -> Unit,
+@@ -159,128 +156,8 @@
+     onFocused: () -> Unit,
+     modifier: Modifier
+ ) {
+-    var isFocused by remember { mutableStateOf(false) }
+-    val contentAlpha = if (enabled) 1f else 0.4f
+-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+-    val shape = settingsTallRowShape()
+-
+-    Card(
+-        onClick = { },
+-        modifier = modifier
+-            .fillMaxWidth()
+-            .onFocusChanged { state ->
+-                val nowFocused = state.isFocused
+-                if (isFocused != nowFocused) {
+-                    isFocused = nowFocused
+-                    if (nowFocused) onFocused()
+-                }
+-            }
+-            .onKeyEvent { event ->
+-                if (!enabled) return@onKeyEvent false
+-                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
+-                when (event.nativeKeyEvent.keyCode) {
+-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+-                        if (isRtl) onIncrease() else onDecrease()
+-                        true
+-                    }
+-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+-                        if (isRtl) onDecrease() else onIncrease()
+-                        true
+-                    }
+-                    else -> false
+-                }
+-            }
+-            .semantics {
+-                progressBarRangeInfo = ProgressBarRangeInfo(sliderValue, sliderRange)
+-                setProgress { target ->
+-                    onSliderProgressChange(target)
+-                    true
+-                }
+-            },
+-        colors = settingsRowColors(),
+-        border = settingsRowBorder(contentAlpha = if (enabled) 1f else 0.3f, shape = shape),
+-        shape = CardDefaults.shape(shape = shape),
+-        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+-    ) {
+-        Column(
+-            modifier = Modifier
+-                .fillMaxWidth()
+-                .padding(horizontal = SettingsRowContentInset, vertical = NuvioTheme.spacing.md)
+-        ) {
+-            Row(
+-                verticalAlignment = Alignment.CenterVertically,
+-                modifier = Modifier.fillMaxWidth()
+-            ) {
+-                Column(modifier = Modifier.weight(1f)) {
+-                    Text(
+-                        text = title,
+-                        style = MaterialTheme.typography.bodyLarge,
+-                        color = NuvioTheme.colors.TextPrimary.copy(alpha = contentAlpha),
+-                        maxLines = 1,
+-                        overflow = TextOverflow.Ellipsis
+-                    )
+-                    if (subtitle != null) {
+-                        Spacer(modifier = Modifier.height(NuvioTheme.spacing.xxs))
+-                        Text(
+-                            text = subtitle,
+-                            style = MaterialTheme.typography.bodySmall,
+-                            color = NuvioTheme.colors.TextSecondary.copy(alpha = contentAlpha),
+-                            maxLines = 3,
+-                            overflow = TextOverflow.Ellipsis
+-                        )
+-                    }
+-                }
+-
+-                Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
+-
+-                Text(
+-                    text = valueText.keepLtr(),
+-                    style = MaterialTheme.typography.bodyLarge,
+-                    color = NuvioTheme.colors.Primary.copy(alpha = contentAlpha)
+-                )
+-            }
+-
+-            Spacer(modifier = Modifier.height(10.dp))
+-
+-            Row(
+-                verticalAlignment = Alignment.CenterVertically,
+-                horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md),
+-                modifier = Modifier.fillMaxWidth()
+-            ) {
+-                SliderStepButton(
+-                    icon = Icons.Default.Remove,
+-                    contentDescription = stringResource(R.string.cd_decrease),
+-                    enabled = enabled,
+-                    onClick = onDecrease,
+-                    onFocused = onFocused
+-                )
+-
+-                Box(
+-                    modifier = Modifier
+-                        .weight(1f)
+-                        .height(NuvioTheme.spacing.sm)
+-                        .clip(RoundedCornerShape(NuvioTheme.radii.xs))
+-                        .background(NuvioTheme.colors.BackgroundElevated)
+-                ) {
+-                    Box(
+-                        modifier = Modifier
+-                            .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
+-                            .height(NuvioTheme.spacing.sm)
+-                            .clip(RoundedCornerShape(NuvioTheme.radii.xs))
+-                            .background(NuvioTheme.colors.Primary.copy(alpha = contentAlpha))
+-                    )
+-                }
+-
+-                SliderStepButton(
+-                    icon = Icons.Default.Add,
+-                    contentDescription = stringResource(R.string.cd_increase),
+-                    enabled = enabled,
+-                    onClick = onIncrease,
+-                    onFocused = onFocused
+-                )
+-            }
+-        }
+-    }
++    app.tvcloud.mobile.PhonePreferenceSlider(title, subtitle, valueText, sliderValue, sliderRange, steps, enabled,
++        modifier, onSliderProgressChange, onDecrease, onIncrease, onFocused)
+ }
+
+ @Composable
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsSectionComponents.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsSectionComponents.kt
+@@ -71,7 +71,7 @@
+         )
+
+         if (expanded) {
+-            SettingsGroupCard(modifier = Modifier.padding(start = NuvioTheme.spacing.lg)) {
++            SettingsGroupCard() {
+                 content()
+             }
+         }
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeController.kt
+@@ -781,6 +781,7 @@
+     internal var requestedUseLibassByUser: Boolean = false
+     internal var libassPipelineOverrideForCurrentStream: Boolean? = null
+     internal var activePlayerUsesLibass: Boolean = false
++    internal var hdrSubtitleOverlayForCurrentStream = false
+     internal var activeAssVideoEffect: com.nuvio.tv.libass.media.effect.AssVideoEffectAsync? = null
+     internal var libassPipelineSwitchInFlight: Boolean = false
+     internal var hasDetectedAssSsaTrackForCurrentStream: Boolean = false
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerTracks.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerTracks.kt
+@@ -164,8 +164,7 @@
+
+     currentStreamHasVideoTrack = hasVideoTrack
+     val effectiveVideoFormat = selectedVideoFormat ?: firstVideoFormat
+-    val isHdrVideo = effectiveVideoFormat?.isHdrVideoFormat() == true ||
+-        _exoPlayer?.videoFormat?.isHdrVideoFormat() == true
++    val isHdrVideo = (_exoPlayer?.videoFormat ?: selectedVideoFormat)?.isHdrVideoFormat() == true
+     if (effectiveVideoFormat != null) {
+         currentVideoTrackMimeType = effectiveVideoFormat.sampleMimeType
+         currentVideoTrackCodecs = effectiveVideoFormat.codecs
+@@ -389,6 +388,11 @@
+ internal fun PlayerRuntimeController.maybeAdjustLibassPipelineForTracks(tracks: Tracks) {
+     if (libassPipelineSwitchInFlight) return
+
++    if (_uiState.value.isHdrVideo && !hdrSubtitleOverlayForCurrentStream) {
++        hdrSubtitleOverlayForCurrentStream = true
++        _uiState.update { it.copy(libassRenderMode = com.nuvio.tv.data.local.LibassRenderMode.OVERLAY) }
++    }
++    val mustRemoveVideoEffect = hdrSubtitleOverlayForCurrentStream && activeAssVideoEffect != null
+     val hasAssSsaTrack = tracks.hasAssSsaTextTrack()
+     if (hasAssSsaTrack) {
+         hasDetectedAssSsaTrackForCurrentStream = true
+@@ -409,18 +413,12 @@
+         _uiState.value.libassRenderMode == com.nuvio.tv.data.local.LibassRenderMode.VIDEO_EFFECT &&
+         !hasDvVideoTrack
+
+-    // Don't rebuild just to drop libass, except when it's holding the MKV extractor on a DV
+-    // file and blocking conversion; then drop it so the DV extractor runs.
++    // The ASS-aware extractor preserves the Dolby Vision transformer. Keep the decoder
++    // attached when a DV track notification arrives without an ASS track.
+     val desiredUseLibass = requestedUseLibassByUser && hasDetectedAssSsaTrackForCurrentStream
+-    val needsLibassPipelineSwitch = desiredUseLibass != activePlayerUsesLibass &&
+-        (desiredUseLibass || run {
+-            val libassBlockingDvConvert = activePlayerUsesLibass &&
+-                    isExperimentalDv7ToDv81ActiveForCurrentPlayback &&
+-                    tracks.hasDolbyVisionConvertibleVideoTrack()
+-            libassBlockingDvConvert
+-        })
+-
+-    if (!needsLibassPipelineSwitch && !needsVideoEffectRebuild) return
++    val needsLibassPipelineSwitch = desiredUseLibass && !activePlayerUsesLibass
++
++    if (!needsLibassPipelineSwitch && !needsVideoEffectRebuild && !mustRemoveVideoEffect) return
+
+     val player = _exoPlayer ?: return
+     val resumePosition = player.currentPosition.takeIf { it > 0L }
+@@ -502,14 +500,18 @@
+     if (_uiState.value.isHdrVideo != isHdrVideo) {
+         _uiState.update { it.copy(isHdrVideo = isHdrVideo) }
+     }
++    if (isHdrVideo && !hdrSubtitleOverlayForCurrentStream) {
++        _exoPlayer?.currentTracks?.let(::maybeAdjustLibassPipelineForTracks)
++    }
+ }
+
+ /** PQ (HDR10/HDR10+), HLG or Dolby Vision video, whose bright output calls for the HDR subtitle style. */
+ internal fun Format.isHdrVideoFormat(): Boolean {
+-    val transfer = colorInfo?.colorTransfer?.takeIf { it != Format.NO_VALUE } ?: hevcSpsColorTransfer()
++    val transfer = colorInfo?.colorTransfer
+     if (transfer == C.COLOR_TRANSFER_ST2084 || transfer == C.COLOR_TRANSFER_HLG) return true
+     if (sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION) return true
+-    return DV_CODEC_PREFIX.containsMatchIn(codecs?.lowercase(Locale.US).orEmpty())
++    if (DV_CODEC_PREFIX.containsMatchIn(codecs?.lowercase(Locale.US).orEmpty())) return true
++    return hevcSpsColorTransfer().isHdrTransfer()
+ }
+
+ private const val H265_NAL_UNIT_TYPE_SPS = 33
+@@ -519,17 +521,36 @@
+  * Colour element only carry their HDR signalling there, and Dolby Vision streams played on their
+  * HDR10 base layer arrive as plain HEVC, so the container gives no colour info for either.
+  */
+-internal fun Format.hevcSpsColorTransfer(): Int? {
++internal fun Format.hevcSpsColorTransfer(): Int? = hevcSps()?.colorTransfer?.takeUnless { it == Format.NO_VALUE }
++
++private fun Int?.isHdrTransfer() = this == C.COLOR_TRANSFER_ST2084 || this == C.COLOR_TRANSFER_HLG
++
++/** Feed the decoder HEVC VUI colours when a muxer omitted them or labelled PQ/HLG as SDR. */
++internal fun Format.withHevcHdrColors(): Format {
++    val sps = hevcSps() ?: return this
++    if (!sps.colorTransfer.isHdrTransfer()) return this
++    val original = colorInfo
++    // An explicit HDR transfer may carry a valid alternative-transfer SEI override.
++    val transfer = original?.colorTransfer?.takeIf { it.isHdrTransfer() } ?: sps.colorTransfer
++    val builder = original?.buildUpon() ?: androidx.media3.common.ColorInfo.Builder()
++    if (sps.colorSpace != Format.NO_VALUE) builder.setColorSpace(sps.colorSpace)
++    if (sps.colorRange != Format.NO_VALUE) builder.setColorRange(sps.colorRange)
++    val corrected = builder.setColorTransfer(transfer).setLumaBitdepth(sps.bitDepthLumaMinus8 + 8)
++        .setChromaBitdepth(sps.bitDepthChromaMinus8 + 8).build()
++    return if (corrected == original) this else buildUpon().setColorInfo(corrected).build()
++}
++
++private fun Format.hevcSps(): NalUnitUtil.H265SpsData? {
+     if (sampleMimeType != MimeTypes.VIDEO_H265) return null
+     for (data in initializationData) {
+         val prefixFlags = BooleanArray(3)
+         var start = NalUnitUtil.findNalUnit(data, 0, data.size, prefixFlags)
+         while (start < data.size) {
+             val next = NalUnitUtil.findNalUnit(data, start + 3, data.size, prefixFlags)
+-            if (NalUnitUtil.getH265NalUnitType(data, start) == H265_NAL_UNIT_TYPE_SPS) {
++            if (start + 4 < next && NalUnitUtil.getH265NalUnitType(data, start) == H265_NAL_UNIT_TYPE_SPS) {
+                 return runCatching {
+-                    NalUnitUtil.parseH265SpsNalUnit(data, start + 3, next, null).colorTransfer
+-                }.getOrNull()?.takeIf { it != Format.NO_VALUE }
++                    NalUnitUtil.parseH265SpsNalUnit(data, start + 3, next, null)
++                }.getOrNull()
+             }
+             start = next
+         }
+@@ -543,20 +564,6 @@
+         for (index in 0 until trackGroup.length) {
+             val codec = trackGroup.getTrackFormat(index).codecs?.lowercase(Locale.US).orEmpty()
+             if (DV_PROFILE_7_CODEC.containsMatchIn(codec)) return true
+-        }
+-    }
+-    return false
+-}
+-
+-// Profiles that the DolbyVisionExtractorsFactory actually converts (7 always, 5 when enabled).
+-private val DV_CONVERTIBLE_CODEC = Regex("^(dvhe|dvh1|dvav|dva1)\\.0?[57]\\.")
+-
+-private fun Tracks.hasDolbyVisionConvertibleVideoTrack(): Boolean {
+-    groups.forEach { trackGroup ->
+-        if (trackGroup.type != C.TRACK_TYPE_VIDEO) return@forEach
+-        for (index in 0 until trackGroup.length) {
+-            val codec = trackGroup.getTrackFormat(index).codecs?.lowercase(Locale.US).orEmpty()
+-            if (DV_CONVERTIBLE_CODEC.containsMatchIn(codec)) return true
+         }
+     }
+     return false
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/StreamInfoOverlay.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/StreamInfoOverlay.kt
+@@ -114,7 +114,7 @@
+ }
+
+ @Composable
+-private fun StreamInfoContent(data: StreamInfoData) {
++internal fun StreamInfoContent(data: StreamInfoData) {
+     // SOURCE section
+     val hasSourceInfo = data.addonName != null || data.streamName != null
+     if (hasSourceInfo) {
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/HardwareVideoDecoderSelector.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/HardwareVideoDecoderSelector.kt
+@@ -48,6 +48,11 @@
+     private val rendererContext: android.content.Context,
+     builder: MediaCodecVideoRenderer.Builder,
+ ) : MediaCodecVideoRenderer(builder) {
++    override fun onInputFormatChanged(formatHolder: androidx.media3.exoplayer.FormatHolder): androidx.media3.exoplayer.DecoderReuseEvaluation? {
++        formatHolder.format = formatHolder.format?.withHevcHdrColors()
++        return super.onInputFormatChanged(formatHolder)
++    }
++
+     override fun getDecoderInfos(
+         mediaCodecSelector: MediaCodecSelector,
+         format: Format,
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/player/HdrVideoFormatDetectionTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/player/HdrVideoFormatDetectionTest.kt
+@@ -38,9 +38,16 @@
+     }
+
+     @Test
+-    fun `container colour info wins over the sps`() {
++    fun `PQ in the bitstream corrects a conflicting SDR container`() {
+         val sdrContainer = ColorInfo.Builder().setColorTransfer(C.COLOR_TRANSFER_SDR).build()
+-        assertFalse(hevc(pqParameterSets, sdrContainer).isHdrVideoFormat())
++        val input = hevc(pqParameterSets, sdrContainer)
++        assertTrue(input.isHdrVideoFormat())
++        val decoderFormat = input.withHevcHdrColors()
++        assertEquals(C.COLOR_TRANSFER_ST2084, decoderFormat.colorInfo?.colorTransfer)
++        assertEquals(C.COLOR_SPACE_BT2020, decoderFormat.colorInfo?.colorSpace)
++        assertEquals(10, decoderFormat.colorInfo?.lumaBitdepth)
++        val sdr = hevc(sdrParameterSets, sdrContainer)
++        org.junit.Assert.assertSame(sdr, sdr.withHevcHdrColors())
+     }
+
+     @Test
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/PlaybackPlayerSettings.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/PlaybackPlayerSettings.kt
+@@ -17,27 +17,20 @@
+ ) {
+     val usesExternalPlayer = settings.playerPreference == PlayerPreference.EXTERNAL
+
+-    SettingsActionRow(
+-        title = stringResource(R.string.playback_default_player),
+-        subtitle = null,
+-        value = playerPreferenceLabel(settings.playerPreference),
+-        onClick = { onOpenDialog(PlaybackDialog.PLAYER_PREFERENCE) }
+-    )
+-    SettingsActionRow(
+-        title = stringResource(R.string.playback_internal_player_engine),
+-        subtitle = null,
+-        value = internalEngineLabel(settings.internalPlayerEngine),
+-        enabled = !usesExternalPlayer,
+-        onClick = { onOpenDialog(PlaybackDialog.INTERNAL_ENGINE) }
+-    )
+-    SettingsToggleRow(
+-        title = stringResource(R.string.playback_auto_switch_internal_player_on_error),
+-        subtitle = stringResource(R.string.playback_auto_switch_internal_player_on_error_sub),
+-        checked = settings.autoSwitchInternalPlayerOnError,
+-        onToggle = { onUpdate { setAutoSwitchInternalPlayerOnError(!settings.autoSwitchInternalPlayerOnError) } },
+-        enabled = !usesExternalPlayer
+-    )
+-
++    if (!usesExternalPlayer) {
++        SettingsActionRow(
++            title = stringResource(R.string.playback_internal_player_engine),
++            subtitle = null,
++            value = internalEngineLabel(settings.internalPlayerEngine),
++            onClick = { onOpenDialog(PlaybackDialog.INTERNAL_ENGINE) }
++        )
++        SettingsToggleRow(
++            title = stringResource(R.string.playback_auto_switch_internal_player_on_error),
++            subtitle = stringResource(R.string.playback_auto_switch_internal_player_on_error_sub),
++            checked = settings.autoSwitchInternalPlayerOnError,
++            onToggle = { onUpdate { setAutoSwitchInternalPlayerOnError(!settings.autoSwitchInternalPlayerOnError) } }
++        )
++    }
+     if (settings.playerPreference != PlayerPreference.INTERNAL) {
+         SettingsSectionLabel(text = stringResource(R.string.playback_external_player_label))
+         SettingsToggleRow(
+@@ -188,13 +181,6 @@
+ }
+
+ @Composable
+-private fun playerPreferenceLabel(preference: PlayerPreference): String = when (preference) {
+-    PlayerPreference.INTERNAL -> stringResource(R.string.playback_player_internal)
+-    PlayerPreference.EXTERNAL -> stringResource(R.string.playback_player_external)
+-    PlayerPreference.ASK_EVERY_TIME -> stringResource(R.string.playback_player_ask)
+-}
+-
+-@Composable
+ private fun internalEngineLabel(engine: InternalPlayerEngine): String = when (engine) {
+     InternalPlayerEngine.EXOPLAYER -> stringResource(R.string.playback_engine_exoplayer)
+     InternalPlayerEngine.MVP_PLAYER -> stringResource(R.string.playback_engine_mvplayer)
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/PlaybackSettingsModel.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/PlaybackSettingsModel.kt
+@@ -15,6 +15,7 @@
+ import androidx.compose.ui.graphics.vector.ImageVector
+ import com.nuvio.tv.R
+ import com.nuvio.tv.data.local.InternalPlayerEngine
++import com.nuvio.tv.data.local.PlayerPreference
+ import com.nuvio.tv.data.local.PlayerSettings
+
+ internal typealias PlaybackSettingsUpdate = (suspend PlaybackSettingsViewModel.() -> Unit) -> Unit
+@@ -43,9 +44,10 @@
+ ): List<PlaybackSection> =
+     PlaybackSection.entries.filter { section ->
+         when (section) {
+-            PlaybackSection.BUFFER_NETWORK -> settings.usesExoPlayerEngine
++            PlaybackSection.PLAYER, PlaybackSection.STREAM_SELECTION -> true
++            PlaybackSection.BUFFER_NETWORK -> settings.playerPreference != PlayerPreference.EXTERNAL && settings.usesExoPlayerEngine
+             PlaybackSection.P2P -> p2pAvailable
+-            else -> true
++            else -> settings.playerPreference != PlayerPreference.EXTERNAL
+         }
+     }
+
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/LayoutSettingsModel.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/LayoutSettingsModel.kt
+@@ -32,16 +32,11 @@
+     STREAMS(R.string.layout_section_streams, R.string.layout_section_streams_desc, Icons.AutoMirrored.Filled.ViewList)
+ }
+
+-internal fun visibleLayoutSections(
+-    essentialMode: Boolean,
+-    focusedPosterHasOptions: Boolean
+-): List<LayoutSection> =
++internal fun visibleLayoutSections(essentialMode: Boolean): List<LayoutSection> =
+     if (essentialMode) {
+         listOf(LayoutSection.HOME_LAYOUT)
+     } else {
+-        LayoutSection.entries.filter { section ->
+-            section != LayoutSection.FOCUSED_POSTER || focusedPosterHasOptions
+-        }
++        LayoutSection.entries - setOf(LayoutSection.SIDEBAR, LayoutSection.FOCUSED_POSTER)
+     }
+
+ internal object LayoutSettingsTestTags {
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/LayoutSettingsScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/LayoutSettingsScreen.kt
+@@ -58,10 +58,7 @@
+     val streamBadgeUiState by viewModel.streamBadgeUiState.collectAsStateWithLifecycle()
+     val customPosterQrState by viewModel.customPosterQrState.collectAsStateWithLifecycle()
+     val context = LocalContext.current
+-    val sections = visibleLayoutSections(
+-        essentialMode = essentialMode,
+-        focusedPosterHasOptions = uiState.focusedPosterHasOptions()
+-    )
++    val sections = visibleLayoutSections(essentialMode)
+     var expandedSections by rememberSaveable(essentialMode) {
+         mutableStateOf(if (essentialMode) listOf(LayoutSection.HOME_LAYOUT.name) else emptyList())
+     }
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/NetworkSettingsScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/NetworkSettingsScreen.kt
+@@ -459,30 +459,6 @@
+                 title = stringResource(R.string.advanced_section_performance)
+             ) {
+                 SettingsToggleRow(
+-                    title = stringResource(R.string.advanced_fast_horizontal_navigation),
+-                    subtitle = stringResource(R.string.advanced_fast_horizontal_navigation_subtitle),
+-                    checked = uiState.fastHorizontalNavigationEnabled,
+-                    onToggle = {
+-                        viewModel.onEvent(
+-                            AdvancedSettingsEvent.SetFastHorizontalNavigationEnabled(
+-                                !uiState.fastHorizontalNavigationEnabled
+-                            )
+-                        )
+-                    }
+-                )
+-                SettingsToggleRow(
+-                    title = stringResource(R.string.advanced_nuvio_focus_scroll),
+-                    subtitle = stringResource(R.string.advanced_nuvio_focus_scroll_subtitle),
+-                    checked = uiState.smoothBringIntoViewEnabled,
+-                    onToggle = {
+-                        viewModel.onEvent(
+-                            AdvancedSettingsEvent.SetSmoothBringIntoViewEnabled(
+-                                !uiState.smoothBringIntoViewEnabled
+-                            )
+-                        )
+-                    }
+-                )
+-                SettingsToggleRow(
+                     title = stringResource(R.string.advanced_rgb565),
+                     subtitle = stringResource(R.string.advanced_rgb565_subtitle),
+                     checked = uiState.rgb565Enabled,
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/PlaybackVideoSettings.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/PlaybackVideoSettings.kt
+@@ -56,38 +56,28 @@
+     val enabled = settings.playerPreference != PlayerPreference.EXTERNAL
+     val displayCapabilities = rememberDisplayCapabilities()
+     val frameRateFocusRequester = remember { FocusRequester() }
+-    val resolutionSwitchingSupported = !displayCapabilities.apiSupported ||
+-        displayCapabilities.supportsResolutionSwitching
+-    val showAfrWarning = settings.frameRateMatchingMode != FrameRateMatchingMode.OFF ||
+-        (settings.resolutionMatchingEnabled && !resolutionSwitchingSupported)
+-
+-    SettingsSectionLabel(text = stringResource(R.string.playback_auto_frame_rate))
+-    SettingsActionRow(
+-        title = stringResource(R.string.playback_afr_mode),
+-        subtitle = null,
+-        value = frameRateMatchingLabel(settings.frameRateMatchingMode),
+-        titleTrailingIcon = if (showAfrWarning) Icons.Default.Warning else null,
+-        titleTrailingIconTint = NuvioTheme.colors.Warning,
+-        enabled = enabled,
+-        modifier = Modifier.focusRequester(frameRateFocusRequester),
+-        onClick = { onOpenDialog(PlaybackDialog.FRAME_RATE_MATCHING) }
+-    )
+-    SettingsToggleRow(
+-        title = stringResource(R.string.playback_resolution_matching),
+-        subtitle = stringResource(
+-            if (resolutionSwitchingSupported) R.string.playback_resolution_matching_sub
+-            else R.string.playback_resolution_matching_unsupported_sub
+-        ),
+-        checked = settings.resolutionMatchingEnabled,
+-        onToggle = { onUpdate { setResolutionMatchingEnabled(!settings.resolutionMatchingEnabled) } },
+-        titleTrailingIcon = if (settings.resolutionMatchingEnabled && !resolutionSwitchingSupported) {
+-            Icons.Default.Warning
+-        } else {
+-            null
+-        },
+-        titleTrailingIconTint = NuvioTheme.colors.Warning,
+-        enabled = enabled
+-    )
++    if (displayCapabilities.supportsFrameRateSwitching || displayCapabilities.supportsResolutionSwitching) {
++        SettingsSectionLabel(text = stringResource(R.string.playback_auto_frame_rate))
++    }
++    if (displayCapabilities.supportsFrameRateSwitching) {
++        SettingsActionRow(
++            title = stringResource(R.string.playback_afr_mode),
++            subtitle = null,
++            value = frameRateMatchingLabel(settings.frameRateMatchingMode),
++            enabled = enabled,
++            modifier = Modifier.focusRequester(frameRateFocusRequester),
++            onClick = { onOpenDialog(PlaybackDialog.FRAME_RATE_MATCHING) }
++        )
++    }
++    if (displayCapabilities.supportsResolutionSwitching) {
++        SettingsToggleRow(
++            title = stringResource(R.string.playback_resolution_matching),
++            subtitle = stringResource(R.string.playback_resolution_matching_sub),
++            checked = settings.resolutionMatchingEnabled,
++            onToggle = { onUpdate { setResolutionMatchingEnabled(!settings.resolutionMatchingEnabled) } },
++            enabled = enabled
++        )
++    }
+     AfrCapabilityWarningCard(
+         snapshot = displayCapabilities,
+         afrModeOn = settings.frameRateMatchingMode != FrameRateMatchingMode.OFF,
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/DebridSettingsScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/DebridSettingsScreen.kt
+@@ -203,7 +203,11 @@
+                             SettingsSectionLabel(text = stringResource(R.string.debrid_section_account))
+                         }
+
+-                        DebridProviders.visible().forEachIndexed { providerIndex, provider ->
++                        DebridProviders.visible().filter { provider ->
++                            provider.id != DebridProviders.PREMIUMIZE_ID ||
++                                com.nuvio.tv.BuildConfig.PREMIUMIZE_CLIENT_ID.isNotBlank() ||
++                                uiState.apiKeyFor(provider.id).isNotBlank()
++                        }.forEachIndexed { providerIndex, provider ->
+                             item(key = "debrid_${provider.id}_api_key") {
+                                 SettingsActionRow(
+                                     title = provider.displayName,
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/PlaybackAudioSettings.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/PlaybackAudioSettings.kt
+@@ -113,13 +113,15 @@
+         onToggle = { onUpdate { setTunnelingEnabled(!settings.effectiveTunnelingEnabled) } },
+         enabled = enabled && settings.isTunnelingCompatible
+     )
+-    SettingsToggleRow(
+-        title = stringResource(R.string.audio_force_optical_passthrough),
+-        subtitle = stringResource(R.string.audio_force_optical_passthrough_sub),
+-        checked = settings.forceOpticalPassthrough && settings.decoderPriority != 0,
+-        onToggle = { onUpdate { setForceOpticalPassthrough(!settings.forceOpticalPassthrough) } },
+-        enabled = enabled && settings.decoderPriority != 0
+-    )
++    if (settings.forceOpticalPassthrough || app.tvcloud.mobile.hasDigitalAudioOutput()) {
++        SettingsToggleRow(
++            title = stringResource(R.string.audio_force_optical_passthrough),
++            subtitle = stringResource(R.string.audio_force_optical_passthrough_sub),
++            checked = settings.forceOpticalPassthrough && settings.decoderPriority != 0,
++            onToggle = { onUpdate { setForceOpticalPassthrough(!settings.forceOpticalPassthrough) } },
++            enabled = enabled && settings.decoderPriority != 0
++        )
++    }
+ }
+
+ @Composable
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/LayoutHomeSettings.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/LayoutHomeSettings.kt
+@@ -56,6 +56,8 @@
+     onEvent: (LayoutSettingsEvent) -> Unit
+ ) {
+     val firstHomeLayoutFocusRequester = remember { FocusRequester() }
++    androidx.compose.material3.Text("首页布局适用于「发现 → 个性化首页」。默认首页保留中文海报布局。",
++        color = androidx.compose.ui.graphics.Color.White, modifier = Modifier.padding(vertical = 8.dp))
+     Row(
+         modifier = Modifier
+             .fillMaxWidth()
+@@ -84,17 +86,6 @@
+             }
+         )
+     }
+-
+-    if (uiState.selectedLayout == HomeLayout.CLASSIC) {
+-        SettingsToggleRow(
+-            title = stringResource(R.string.layout_classic_focus_gradient),
+-            subtitle = stringResource(R.string.layout_classic_focus_gradient_sub),
+-            checked = uiState.classicFocusGradientEnabled,
+-            onToggle = {
+-                onEvent(LayoutSettingsEvent.SetClassicFocusGradientEnabled(!uiState.classicFocusGradientEnabled))
+-            }
+-        )
+-    }
+
+     if (uiState.selectedLayout != HomeLayout.MODERN) {
+         SettingsToggleRow(
+--- a/app/src/test/java/com/nuvio/tv/ui/screens/settings/SettingsStructureTest.kt
++++ b/app/src/test/java/com/nuvio/tv/ui/screens/settings/SettingsStructureTest.kt
+@@ -55,16 +55,14 @@
+             listOf(
+                 LayoutSection.HOME_LAYOUT,
+                 LayoutSection.HOME_CONTENT,
+-                LayoutSection.SIDEBAR,
+                 LayoutSection.CONTINUE_WATCHING,
+-                LayoutSection.FOCUSED_POSTER,
+                 LayoutSection.POSTER_CARD,
+                 LayoutSection.CARD_DEPTH,
+                 LayoutSection.CUSTOM_POSTERS,
+                 LayoutSection.DETAIL_PAGE,
+                 LayoutSection.STREAMS
+             ),
+-            visibleLayoutSections(essentialMode = false, focusedPosterHasOptions = true)
++            visibleLayoutSections(essentialMode = false)
+         )
+     }
+
+@@ -72,20 +70,14 @@
+     fun `essential layout only offers the home layout`() {
+         assertEquals(
+             listOf(LayoutSection.HOME_LAYOUT),
+-            visibleLayoutSections(essentialMode = true, focusedPosterHasOptions = true)
++            visibleLayoutSections(essentialMode = true)
+         )
+     }
+
+     @Test
+-    fun `focused poster section is hidden when it has nothing to show`() {
+-        assertFalse(
+-            LayoutSection.FOCUSED_POSTER in visibleLayoutSections(essentialMode = false, focusedPosterHasOptions = false)
+-        )
+-    }
+-
+-    @Test
+-    fun `focused poster has no options on the grid layout`() {
+-        assertFalse(LayoutSettingsUiState(selectedLayout = com.nuvio.tv.domain.model.HomeLayout.GRID).focusedPosterHasOptions())
+-        assertTrue(LayoutSettingsUiState(selectedLayout = com.nuvio.tv.domain.model.HomeLayout.CLASSIC).focusedPosterHasOptions())
++    fun `external playback keeps source selection and magnet settings`() {
++        val settings = PlayerSettings(playerPreference = com.nuvio.tv.data.local.PlayerPreference.EXTERNAL)
++        assertEquals(listOf(PlaybackSection.PLAYER, PlaybackSection.STREAM_SELECTION, PlaybackSection.P2P),
++            visiblePlaybackSections(settings))
+     }
+ }
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsScreen.kt
+@@ -585,7 +585,7 @@
+                             }
+                         }
+                     }
+-                    item(key = "tracking_sources") {
++                    if (trackingState.connectedProviderIds.isNotEmpty()) item(key = "tracking_sources") {
+                         SettingsGroupCard(
+                             title = stringResource(R.string.tracking_sources_title),
+                             subtitle = stringResource(R.string.tracking_sources_subtitle)
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerUiState.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerUiState.kt
+@@ -400,7 +400,7 @@
+     data class OnSetSubtitleVerticalOffset(val offset: Int) : PlayerEvent()
+     data object OnResetSubtitleDefaults : PlayerEvent()
+     data class OnSetAspectRatio(val mode: AspectMode) : PlayerEvent()
+-    data object OnSwitchInternalPlayerEngine : PlayerEvent()
++    data class OnSelectInternalPlayerEngine(val engine: InternalPlayerEngine) : PlayerEvent()
+     data object OnSwitchToMpvPlayer : PlayerEvent()
+     data object OnShowStreamInfo : PlayerEvent()
+     data object OnDismissStreamInfo : PlayerEvent()
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/player/PlayerRuntimeControllerPlaybackEvents.kt
+@@ -1176,7 +1176,7 @@ internal fun PlayerRuntimeController.schedulePauseOverlay() {
+             s.showSpeedDialog || s.showMoreDialog || s.showEpisodesPanel ||
+             s.showSourcesPanel || s.showChaptersPanel || s.showAudioOverlay || s.showStreamInfoOverlay ||
+             s.showSubtitleTimingDialog || s.showSubtitleDelayOverlay || s.showPartyPanel
+-        if (!s.isPlaying && !s.showControls && !holdTransport && s.pendingPreviewSeekPosition == null && s.pauseOverlayEnabled && s.error == null && !anyPanelOpen) {
++        if (!s.isPlaying && !s.isLive && !holdTransport && s.pendingPreviewSeekPosition == null && s.pauseOverlayEnabled && s.error == null && !anyPanelOpen) {
+             _uiState.update { it.copy(showPauseOverlay = true, showControls = false) }
+         }
+     }
+@@ -1892,13 +1892,10 @@ fun PlayerRuntimeController.onEvent(
+                 _uiState.update { it.copy(showAspectRatioIndicator = false) }
+             }
+         }
+-        PlayerEvent.OnSwitchInternalPlayerEngine -> {
++        is PlayerEvent.OnSelectInternalPlayerEngine -> {
++            if (event.engine == InternalPlayerEngine.AUTO || event.engine == currentInternalPlayerEngine) return
+             restartLoadDeadline()
+-            logSwitchTrace(
+-                stage = "event-switch-engine",
+-                message = "requestedByUser=true"
+-            )
+-            switchInternalPlayerEngineManually()
++            switchToInternalPlayerEngine(event.engine, reason = "manual-osd")
+         }
+         PlayerEvent.OnSwitchToMpvPlayer -> {
+             restartLoadDeadline()

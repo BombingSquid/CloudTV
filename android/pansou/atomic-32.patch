@@ -1,0 +1,152 @@
+diff --git a/util/cache/global_buffer_manager.go b/util/cache/global_buffer_manager.go
+index 2725ff8..e0b965b 100644
+--- a/util/cache/global_buffer_manager.go
++++ b/util/cache/global_buffer_manager.go
+@@ -87,6 +87,7 @@ type GlobalBufferManager struct {
+ // GlobalBufferStats 全局缓冲区统计
+ type GlobalBufferStats struct {
+ 	// 缓冲区统计
++	MemoryUsage           int64 // 内存使用量
+ 	ActiveBuffers         int64 // 活跃缓冲区数量
+ 	TotalBuffersCreated   int64 // 总创建缓冲区数量
+ 	TotalBuffersDestroyed int64 // 总销毁缓冲区数量
+@@ -104,7 +105,6 @@ type GlobalBufferStats struct {
+ 	// 性能统计
+ 	LastCleanupTime  time.Time     // 最后清理时间
+ 	CleanupFrequency time.Duration // 清理频率
+-	MemoryUsage      int64         // 内存使用量
+ }
+ 
+ // NewGlobalBufferManager 创建全局缓冲区管理器
+diff --git a/util/cache/sharded_memory_cache.go b/util/cache/sharded_memory_cache.go
+index 4007caf..d79ff71 100644
+--- a/util/cache/sharded_memory_cache.go
++++ b/util/cache/sharded_memory_cache.go
+@@ -30,7 +30,7 @@ type cleanupTarget interface {
+ type shardedMemoryCacheItem struct {
+ 	data         []byte
+ 	expiry       time.Time
+-	lastUsed     int64 // 使用原子操作的时间戳
++	lastUsed     atomic.Int64 // 使用原子操作的时间戳
+ 	lastModified time.Time
+ 	size         int
+ }
+@@ -39,7 +39,7 @@ type shardedMemoryCacheItem struct {
+ type memoryCacheShard struct {
+ 	items    map[string]*shardedMemoryCacheItem
+ 	mutex    sync.RWMutex
+-	currSize int64
++	currSize atomic.Int64
+ }
+ 
+ // 分片内存缓存
+@@ -122,7 +122,7 @@ func (c *ShardedMemoryCache) SetWithTimestamp(key string, data []byte, ttl time.
+ 
+ 	// 如果已存在，先减去旧项的大小
+ 	if item, exists := shard.items[key]; exists {
+-		atomic.AddInt64(&shard.currSize, -int64(item.size))
++		shard.currSize.Add(-int64(item.size))
+ 	}
+ 
+ 	// 创建新的缓存项
+@@ -130,19 +130,20 @@ func (c *ShardedMemoryCache) SetWithTimestamp(key string, data []byte, ttl time.
+ 	item := &shardedMemoryCacheItem{
+ 		data:         data,
+ 		expiry:       now.Add(ttl),
+-		lastUsed:     now.UnixNano(),
+ 		lastModified: lastModified,
+ 		size:         len(data),
+ 	}
+ 
++	item.lastUsed.Store(now.UnixNano())
++
+ 	// 检查是否需要清理空间
+-	if len(shard.items) >= c.itemsPerShard || shard.currSize+int64(len(data)) > c.sizePerShard {
++	if len(shard.items) >= c.itemsPerShard || shard.currSize.Load()+int64(len(data)) > c.sizePerShard {
+ 		c.evictFromShard(shard)
+ 	}
+ 
+ 	// 存储新项
+ 	shard.items[key] = item
+-	atomic.AddInt64(&shard.currSize, int64(len(data)))
++	shard.currSize.Add(int64(len(data)))
+ }
+ 
+ // 获取缓存
+@@ -160,13 +161,13 @@ func (c *ShardedMemoryCache) Get(key string) ([]byte, bool) {
+ 	if time.Now().After(item.expiry) {
+ 		shard.mutex.Lock()
+ 		delete(shard.items, key)
+-		atomic.AddInt64(&shard.currSize, -int64(item.size))
++		shard.currSize.Add(-int64(item.size))
+ 		shard.mutex.Unlock()
+ 		return nil, false
+ 	}
+ 
+ 	// 原子操作更新最后使用时间，避免额外的锁
+-	atomic.StoreInt64(&item.lastUsed, time.Now().UnixNano())
++	item.lastUsed.Store(time.Now().UnixNano())
+ 
+ 	return item.data, true
+ }
+@@ -186,13 +187,13 @@ func (c *ShardedMemoryCache) GetWithTimestamp(key string) ([]byte, time.Time, bo
+ 	if time.Now().After(item.expiry) {
+ 		shard.mutex.Lock()
+ 		delete(shard.items, key)
+-		atomic.AddInt64(&shard.currSize, -int64(item.size))
++		shard.currSize.Add(-int64(item.size))
+ 		shard.mutex.Unlock()
+ 		return nil, time.Time{}, false
+ 	}
+ 
+ 	// 原子操作更新最后使用时间
+-	atomic.StoreInt64(&item.lastUsed, time.Now().UnixNano())
++	item.lastUsed.Store(time.Now().UnixNano())
+ 
+ 	return item.data, item.lastModified, true
+ }
+@@ -223,7 +224,7 @@ func (c *ShardedMemoryCache) evictFromShard(shard *memoryCacheShard) {
+ 	var oldestTime int64 = 9223372036854775807 // int64最大值
+ 
+ 	for k, v := range shard.items {
+-		lastUsed := atomic.LoadInt64(&v.lastUsed)
++		lastUsed := v.lastUsed.Load()
+ 		if lastUsed < oldestTime {
+ 			oldestKey = k
+ 			oldestItem = v
+@@ -246,7 +247,7 @@ func (c *ShardedMemoryCache) evictFromShard(shard *memoryCacheShard) {
+ 		}
+ 
+ 		// 从内存中删除
+-		atomic.AddInt64(&shard.currSize, -int64(oldestItem.size))
++		shard.currSize.Add(-int64(oldestItem.size))
+ 		delete(shard.items, oldestKey)
+ 	}
+ }
+@@ -266,7 +267,7 @@ func (c *ShardedMemoryCache) CleanExpired() {
+ 
+ 			for k, v := range s.items {
+ 				if now.After(v.expiry) {
+-					atomic.AddInt64(&s.currSize, -int64(v.size))
++					s.currSize.Add(-int64(v.size))
+ 					delete(s.items, k)
+ 				}
+ 			}
+@@ -282,7 +283,7 @@ func (c *ShardedMemoryCache) Delete(key string) {
+ 	defer shard.mutex.Unlock()
+ 
+ 	if item, exists := shard.items[key]; exists {
+-		atomic.AddInt64(&shard.currSize, -int64(item.size))
++		shard.currSize.Add(-int64(item.size))
+ 		delete(shard.items, key)
+ 	}
+ }
+@@ -299,7 +300,7 @@ func (c *ShardedMemoryCache) Clear() {
+ 			defer s.mutex.Unlock()
+ 
+ 			s.items = make(map[string]*shardedMemoryCacheItem)
+-			atomic.StoreInt64(&s.currSize, 0)
++			s.currSize.Store(0)
+ 		}(shard)
+ 	}
+ 	wg.Wait()

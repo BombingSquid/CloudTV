@@ -1,0 +1,56 @@
+{
+  "version": "6.13",
+  "arch": "evidence",
+  "role": "candidate",
+  "approved_for_auto_accept": false,
+  "mode": "shadow",
+  "seeds": [
+    6503
+  ],
+  "aggregation": "0.33 * mean(text logits) + 0.67 * mean(evidence logits)",
+  "trim_right_padding": true,
+  "labels": [
+    "mismatch",
+    "unknown",
+    "match"
+  ],
+  "input_names": [
+    "input_ids",
+    "attention_mask",
+    "token_type_ids",
+    "evidence"
+  ],
+  "evidence_width": 1767,
+  "output": "logits",
+  "max_length": 160,
+  "prefix_length": 14,
+  "do_lower_case": true,
+  "thresholds": {
+    "title_mismatch": 0.6945655512116967,
+    "title_missing": 0.8453389254925656,
+    "year_adjacent": 0.85,
+    "season_ambiguous": 0.9
+  },
+  "temperature": 1.033707641455394,
+  "sha256": "4b88c149804c9f6c523b209a3467f81f8c47334f6155e18e4af1cabc316ca595",
+  "bytes": 55916235,
+  "vocab_sha256": "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c",
+  "router": "router61.route",
+  "serializer": "long_parent67.safe_pair",
+  "opset": 17,
+  "quantization": "Scan dynamic INT8 per-channel reduced range MatMul Gemm Gather",
+  "experiment": "semantic_mined",
+  "evidence_seeds": [
+    6131,
+    6133,
+    6137
+  ],
+  "evidence": "sequence613.attrs(pair, raw)",
+  "lock_sha256": "2a246184c928263080e392b98cc135fdd10b7f957ca83facef5704d9276a44b4",
+  "encoders": [
+    "small",
+    "multi"
+  ],
+  "reading_sha256": "cc41cbb6726e9442a65b92cab1ea9ad334942c49e156b74443298c148e258e85",
+  "active_width": 1767
+}

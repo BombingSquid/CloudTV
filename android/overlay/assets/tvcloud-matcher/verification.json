@@ -1,0 +1,43 @@
+{
+  "runtime": {
+    "matcher_int8.onnx": "4b88c149804c9f6c523b209a3467f81f8c47334f6155e18e4af1cabc316ca595",
+    "model_meta.json": "a1df1abf2b2c6c6abcb289af5c7531d481e3598f61bd438c99699efe32a4101e",
+    "runtime.sha256": "e54cd63368d18c764da66628f15cb196048e5db23043044038c251ae0112f5ad",
+    "vocab.txt": "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c",
+    "scripts/align611.py": "29a7329c81f546a9743c802b9e0fdf57101123e20826a90cd8c91b8d66b940cd",
+    "scripts/approved613.py": "ef5d1721b5c94a52c919b55ea3b2a5ade079aae6e581f37e3903992fc3aa0fe3",
+    "scripts/attributes65.py": "caa38ad9c9548866ffe1f0129b6e2b083ca4146db378d5249d38500b72d229b3",
+    "scripts/attributes67.py": "aa51eda9d57a1938b5107369c3aa8c7b542a30708e49831ce95399ac5d91621f",
+    "scripts/edition69.py": "e71492f4a18f8e737c4acfcd25d676918efc5464b9100d84cd611d7979530903",
+    "scripts/episodes.py": "274a68369d58b5469aa246d2867cb94b6161fe3b7debac5286e987e15075d07d",
+    "scripts/hanzi.py": "b6cfe16ca17569cf5d7533083938c7681f25eb0f8e6d1979ea4455f5a7a7aa15",
+    "scripts/links610.py": "5eaf19e8767180a7d41aca440685d09aa5f593b6708c6a9b7c827236533c9406",
+    "scripts/long_parent67.py": "e1f24c56bcd1486548b000f904e195626235a9af144d188db20b7ba74f3380e3",
+    "scripts/matching.py": "780cd5be08991ad5bee818c3083850f71d846ce96e455d9b6222223845be6aea",
+    "scripts/minimal_wordpiece.py": "64ceabd2e27c2bb532885d252c973cc31f194c1cc696fa4f32bb3228dfbff8e4",
+    "scripts/portable613.py": "62d788d41c97952aa7654484fbac01a9e8f44d0fe13089a8cdfc18c7e758ac62",
+    "scripts/reading.LICENSE.txt": "1e6c90014b4912815c296ee64bb6f6280af47e6d4c5d80e86232dfc5defe764c",
+    "scripts/reading.tsv": "cc41cbb6726e9442a65b92cab1ea9ad334942c49e156b74443298c148e258e85",
+    "scripts/relations68.py": "edfef9993ed25166c5442d3efe5e1a368352928bb3bd525dfdef74ee4f6d7c3b",
+    "scripts/router61.py": "726f544d65decc6da67884eb3157aebd247e5a1339efc7d8038b9a43a7a1ea5d",
+    "scripts/sequence613.py": "4bf981961ea1de8fab8277243589e7df9b13a1640c9d082183b20fca0dd8fb31",
+    "scripts/serialize_v31.py": "0ae2da2b3f8a4de1323e9f9f7623dba35f2f1abf877a647f2e3b91fde2f02179",
+    "scripts/text62.py": "b01db6fd3a8f70c5cf0ae1a43ed23eb0cf07c9fee5e0e88ec215ac7d367c9792"
+  },
+  "model": "4b88c149804c9f6c523b209a3467f81f8c47334f6155e18e4af1cabc316ca595",
+  "locked": "2a246184c928263080e392b98cc135fdd10b7f957ca83facef5704d9276a44b4",
+  "gold_hash": "4cba030f9e5151f2fa619b3567644479262d2557bd79c2c2b35c41c35f705be5",
+  "replay_passed": true,
+  "checksums_passed": true,
+  "preflight_sha256": "bd899b83b90dfc8df9090d6763ff3089c09e10031b8f6fe32ec72b94dba5b378",
+  "verifier": "2decf62a6e10ac3ad2beff5df0d8c1708cffab2b148b71f03a14fb488ff64a5d",
+  "log": "fc9deff7d66f289c1f44884e4f04ce96a2dcb4bbab3fbe1f2f114df1d32a3a32",
+  "rows": 376,
+  "works": 133,
+  "batches": [
+    8,
+    1,
+    16
+  ],
+  "gate_rows": 3660
+}

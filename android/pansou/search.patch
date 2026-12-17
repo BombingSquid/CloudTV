@@ -1,0 +1,114 @@
+diff --git a/model/response.go b/model/response.go
+index 432a0ae..8c58405 100644
+--- a/model/response.go
++++ b/model/response.go
+@@ -26,6 +26,7 @@ type SearchResult struct {
+
+ // MergedLink 合并后的网盘链接
+ type MergedLink struct {
++	Notes    []string  `json:"notes,omitempty"`
+ 	URL      string    `json:"url" sonic:"url"`
+ 	Password string    `json:"password" sonic:"password"`
+ 	Note     string    `json:"note" sonic:"note"`
+diff --git a/plugin/plugin.go b/plugin/plugin.go
+index 1864664..f6bbbe4 100644
+--- a/plugin/plugin.go
++++ b/plugin/plugin.go
+@@ -1012,6 +1012,7 @@ func (p *BaseAsyncPlugin) AsyncSearchWithResult(
+ 		if !acquireWorkerSlot() {
+ 			// 工作池已满，使用快速响应客户端直接处理
+ 			results, err := searchFunc(p.GetClient(), keyword, ext)
++			noteFailure(p.name, keyword, err)
+ 			if err != nil {
+ 				select {
+ 				case errorChan <- err:
+@@ -1030,6 +1031,7 @@ func (p *BaseAsyncPlugin) AsyncSearchWithResult(
+
+ 		// 使用长超时客户端进行搜索
+ 		results, err := searchFunc(p.backgroundHTTPClient(), keyword, ext)
++		noteFailure(p.name, keyword, err)
+ 		if err != nil {
+ 			select {
+ 			case errorChan <- err:
+@@ -1144,6 +1146,7 @@ func (p *BaseAsyncPlugin) completeSearchInBackground(
+
+ 	// 执行完整搜索
+ 	results, err := searchFunc(p.backgroundHTTPClient(), keyword, ext)
++	noteFailure(p.name, keyword, err)
+ 	if err != nil {
+ 		return
+ 	}
+@@ -1195,6 +1198,7 @@ func (p *BaseAsyncPlugin) refreshCacheInBackground(
+
+ 	// 执行搜索
+ 	results, err := searchFunc(p.backgroundHTTPClient(), keyword, ext)
++	noteFailure(p.name, keyword, err)
+ 	if err != nil || len(results) == 0 {
+ 		return
+ 	}
+diff --git a/service/search_service.go b/service/search_service.go
+index 4b4f385..e66e5d8 100644
+--- a/service/search_service.go
++++ b/service/search_service.go
+@@ -1235,8 +1235,11 @@ func mergeResultsByType(results []model.SearchResult, keyword string, cloudTypes
+ 			// t.me/s 的服务端搜索，关键词也可能只出现在简介/正文中，
+ 			// 不能因为标题字段被日期、格式名或另一作品覆盖而丢弃。
+ 			if !skipKeywordFilter && keyword != "" {
+-				titleMatched := strings.Contains(strings.ToLower(title), lowerKeyword)
++				titleMatched := tvKeyword(title, keyword) || tvKeyword(result.Title, keyword)
+ 				contentMatched := result.Channel != "" && strings.Contains(strings.ToLower(result.Content), lowerKeyword)
++				if titleMatched && !tvKeyword(title, keyword) {
++					title = result.Title
++				}
+ 				if !titleMatched && !contentMatched {
+ 					continue
+ 				}
+@@ -1280,8 +1283,13 @@ func mergeResultsByType(results []model.SearchResult, keyword string, cloudTypes
+ 			if existingLink, exists := uniqueLinks[link.URL]; exists {
+ 				// 如果已存在，只有当当前链接的时间更新时才替换
+ 				if mergedLink.Datetime.After(existingLink.Datetime) {
+-					uniqueLinks[link.URL] = mergedLink
++					existingLink, mergedLink = mergedLink, existingLink
++				}
++				existingLink.Notes = mergeNotes(existingLink, mergedLink)
++				if existingLink.Password == "" {
++					existingLink.Password = mergedLink.Password
+ 				}
++				uniqueLinks[link.URL] = existingLink
+ 			} else {
+ 				// 如果不存在，直接添加
+ 				uniqueLinks[link.URL] = mergedLink
+@@ -1543,32 +1551,7 @@ func (s *SearchService) searchPlugins(keyword string, plugins []string, forceRef
+ 	cacheKey := cache.GeneratePluginCacheKey(keyword, plugins, util.ExtDigest(ext))
+
+ 	// 如果未启用强制刷新，尝试从缓存获取结果
+-	if !forceRefresh && cacheInitialized && config.AppConfig.CacheEnabled {
+-		var data []byte
+-		var hit bool
+-		var err error
+-
+-		// 使用增强版缓存
+-		if enhancedTwoLevelCache != nil {
+-
+-			// 使用Get方法，它会检查磁盘缓存是否有更新
+-			// 如果磁盘缓存比内存缓存更新，会自动更新内存缓存并返回最新数据
+-			data, hit, err = enhancedTwoLevelCache.Get(cacheKey)
+-
+-			if err == nil && hit {
+-				var results []model.SearchResult
+-				if err := enhancedTwoLevelCache.GetSerializer().Deserialize(data, &results); err == nil {
+-					// 返回缓存数据
+-					fmt.Printf("✅ [%s] 命中缓存 结果数: %d\n", keyword, len(results))
+-					return results, nil
+-				} else {
+-					displayKey := cacheKey[:8] + "..."
+-					fmt.Printf("[主服务] 缓存反序列化失败: %s(关键词:%s) | 错误: %v\n", displayKey, keyword, err)
+-				}
+-			}
+-		}
+-	}
+-
++	// Snapshot already consumed the aggregate cache. Check each missing plugin independently.
+ 	// 缓存未命中或强制刷新，执行实际搜索
+
+ 	// 获取所有可用插件

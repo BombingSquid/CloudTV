@@ -1,0 +1,15 @@
+/.tvcloud-build/
+/.serena/
+/android/mobile/build/
+
+.gradle/
+__pycache__/
+local.properties
+*.apk
+*.jks
+*.keystore
+*.p12
+
+*.lnk
+.env
+.env.*

@@ -1,0 +1,24 @@
+{
+  "version": "6.13",
+  "mode": "approved",
+  "approved_for_auto_accept": true,
+  "conditions": {
+    "precision": true,
+    "recall": true,
+    "fpr": true,
+    "pr_auc": true,
+    "flips": true,
+    "serialization": true,
+    "gates": true,
+    "latency": true,
+    "size": true
+  },
+  "observed_targets_met": true,
+  "unmet": [],
+  "model": "4b88c149804c9f6c523b209a3467f81f8c47334f6155e18e4af1cabc316ca595",
+  "locked": "2a246184c928263080e392b98cc135fdd10b7f957ca83facef5704d9276a44b4",
+  "gold_hash": "4cba030f9e5151f2fa619b3567644479262d2557bd79c2c2b35c41c35f705be5",
+  "verification_sha256": "8a51c065ebc338611e3106b017b74e995b260ddc2747ef6d9e6a9f4163d3e2d8",
+  "client": "approved613.Matcher",
+  "frozen_client": "portable613.Matcher"
+}

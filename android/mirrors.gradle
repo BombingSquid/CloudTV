@@ -1,0 +1,17 @@
+beforeSettings { s ->
+    s.pluginManagement.repositories {
+        if (gradle.startParameter.projectProperties.get("tvcloudTestAbi") == "x86") {
+            exclusiveContent {
+                forRepository { maven { url = uri("https://repo.maven.apache.org/maven2") } }
+                filter { includeGroup("com.chaquo.python.runtime"); includeModule("com.chaquo.python", "target") }
+            }
+        }
+        maven { url = uri("https://maven.aliyun.com/repository/google") }
+        maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+        maven { url = uri("https://maven.aliyun.com/repository/central") }
+    }
+    s.dependencyResolutionManagement.repositories {
+        maven { url = uri("https://maven.aliyun.com/repository/google") }
+        maven { url = uri("https://maven.aliyun.com/repository/central") }
+    }
+}
