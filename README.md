@@ -18,14 +18,16 @@ CloudTV 是一款面向 Android TV 和 Android 手机的影视浏览与播放应
 - **网盘与磁力选源**　按片名、年份和季集匹配候选，再结合分辨率、音轨与字幕等信息排序。选择网盘分享后，应用会在需要时自动转存到网盘的 `TVCloud` 目录。
 - **播放与字幕**　使用内置播放器切换音轨和字幕、调整倍速或校准字幕时间，也可以交给外部播放器打开。
 
-## 选择版本
+## 下载安装
 
-| 设备 | 安装包 | 处理器架构 |
+打开 [最新版 Release](https://github.com/BombingSquid/CloudTV/releases/latest)，根据设备下载下表对应的 APK。文件名中还会标明版本号和处理器架构。
+
+| 安装到 | 选择哪个 APK | 处理器架构 |
 | --- | --- | --- |
-| Android TV 或电视盒子 | `CloudTV-armeabi-v7a.apk` | ARM 32 位 |
-| Android 手机 | `CloudTV-Mobile-arm64-v8a.apk` | ARM 64 位 |
+| **电视版** · Android TV 或电视盒子 | `CloudTV-AndroidTV-*.apk` | ARM 32 位 |
+| **手机版** · Android 手机 | `CloudTV-Mobile-*.apk` | ARM 64 位 |
 
-两个版本均要求 Android 7.0 或更高版本，可独立安装和使用。
+两个版本均要求 Android 7.0 或更高版本，可独立安装和使用。电视或盒子需要支持 32 位 ARM 应用。`.sha256` 文件只用于校验下载是否完整。
 
 ## 使用前请了解
 
