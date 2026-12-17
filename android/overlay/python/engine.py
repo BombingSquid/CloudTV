@@ -248,7 +248,7 @@ def owned(titles, year, season, deadline, cancelled=None, account="", on_files=N
             if cloud.isdir(file):
                 if not parents and not any(n in matching.normalized(name) for n in names):
                     continue
-                known = episodes.seasons(matching.strip_attached_extras(name))
+                known = episodes.seasons(candidate_names.folder_context(name, season))
                 if len(parents) <= 3 and (season is None or not known or season in known):
                     queue.append((cloud.fid(file), [*parents, name]))
             elif search.SUBTITLE.search(name) and 0 < int(file.get("size") or 0) <= 4 * 1024**2 and not re.search(r"[/\\]", name):

@@ -368,7 +368,7 @@ GENERIC_DIR = re.compile(r"bdmv|stream|正片|电影|高码|(?:第?\d+)?季", re
 
 
 def directory_score(folders, titles, year, season):
-    name = matching.strip_attached_extras(candidate_names.context(folders[-1], season)) if folders else ""
+    name = candidate_names.folder_context(folders[-1], season) if folders else ""
     exact = any(matching.normalized(t) in matching.normalized(name) for t in titles)
     dated = matching.years(name, titles)
     exact = exact and (not year or not dated or year in dated)
@@ -418,6 +418,9 @@ def files(provider, share, ali_access="", deadline=None, season=None, max_videos
     truncated = False
     budget = 30 if direct or not titles else 16
     video_count = 0
+    # An alias can arrive after this listing. A number shared by the Chinese
+    # and English titles (e.g. 2001) must survive until the full title check.
+    title_years = {y for t in titles for y in matching.years(t, ()) if y != year} if year else set()
     while (queue or deferred) and len(seen) < budget and len(videos) < max_videos and time.monotonic() < deadline:
         if not queue:
             queue.append(deferred.popleft())
@@ -461,7 +464,7 @@ def files(provider, share, ali_access="", deadline=None, season=None, max_videos
                 fid = item.get("fid", item.get("file_id"))
                 name = item.get("file_name", item.get("name", ""))
                 if item.get("dir") or item.get("type") == "folder":
-                    subject = matching.strip_attached_extras(candidate_names.context(name, season))
+                    subject = candidate_names.folder_context(name, season)
                     if season is not None and season > 0 and re.search(r"剧场版|电影版", subject):
                         continue
                     known = episodes.seasons(subject)
@@ -485,7 +488,7 @@ def files(provider, share, ali_access="", deadline=None, season=None, max_videos
                             reject = "season"
                     elif year:
                         dated = matching.years(candidate_names.context(name, season), titles)
-                        if matching.year_rejection(year, dated) == "year":
+                        if matching.year_rejection(year, dated - title_years) == "year":
                             reject = "year"
                     if reject:
                         # Merge the worker's counters once, alongside its directory count.
@@ -507,7 +510,7 @@ def files(provider, share, ali_access="", deadline=None, season=None, max_videos
         if parent == direct and parent != root and not children and not videos:
             queue.append((root, []))
         ranked = [(directory_score(path, titles, year, season), fid, path) for fid, path in children]
-        has_target = any(score[2] and matching.classify_name(matching.strip_attached_extras(path[-1]), titles,
+        has_target = any(score[2] and matching.classify_name(candidate_names.folder_context(path[-1], season), titles,
                                                               year, is_series=season is not None) == matching.MATCH
                          for score, _, path in ranked)
         if has_target:

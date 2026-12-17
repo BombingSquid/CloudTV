@@ -160,15 +160,17 @@ def build_record(item, titles, year, season, episode, released, multi, sibling_o
 
 def route_candidate(item, titles, year, season, episode, released="", multi=False):
     """Route via verified router61 when available, falling back to matching/episodes."""
-    name = candidate_names.for_rules(item["name"], titles, season, released)
+    folders = [candidate_names.folder_context(f, season) for f in item.get("folders") or () if isinstance(f, str)]
+    name = candidate_names.for_rules(item["name"], titles, season, released, folders)
     if season is not None and candidate_names.conflicting_episodes(name, titles):
         return "episode"
-    item = {**item, "name": name,
-            "folders": [candidate_names.context(f, season) for f in item.get("folders") or () if isinstance(f, str)]}
-    if year:
+    item = {**item, "name": name, "folders": folders}
+    if year and season is None:
+        item["name"] = candidate_names.movie_part_name(name, item["folders"], titles, year)
+        single_video = item.get("video_count") == 1
         if isinstance(item.get("share_note"), str):
-            item["share_note"] = candidate_names.context(item["share_note"], season)
-        item["share_notes"] = [candidate_names.context(n, season) for n in item.get("share_notes") or ()
+            item["share_note"] = candidate_names.movie_note(item["share_note"], single_video)
+        item["share_notes"] = [candidate_names.movie_note(n, single_video) for n in item.get("share_notes") or ()
                                if isinstance(n, str) and n]
     matcher = get_matcher()
     if matcher is not None:

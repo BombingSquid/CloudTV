@@ -468,6 +468,18 @@ class BridgeChecks(unittest.TestCase):
             result = search.files("quark", {"url": "https://pan.quark.cn/s/editions"}, titles=titles, year="2025")
         self.assertEqual([row["file_id"] for row in result], ["2024", "2025", "2026"])
 
+    def test_number_in_title_survives_a_late_english_alias(self):
+        titles = ["2001太空漫游"]
+        rows = [{"fid": str(i), "file_name": name, "size": 700_000_000} for i, name in enumerate([
+            "2001.A.Space.Odyssey.1080p.mkv", "2001.A.Space.Odyssey.1984.1080p.mkv", "Other.Film.2001.mkv",
+        ])]
+        with patch.object(search, "request", side_effect=[{"data": {"stoken": "t"}}, {"data": {"list": rows}}]):
+            files = search.files("quark", {"url": "https://pan.quark.cn/s/latealias"}, titles=titles, year="1968")
+        self.assertEqual([x["file_id"] for x in files], ["0", "2"])
+        self.assertNotEqual(grey_matcher.route_candidate(files[0], titles, "1968", None, None), "ok")
+        titles.append("2001: A Space Odyssey")
+        self.assertEqual([grey_matcher.route_candidate(x, titles, "1968", None, None) for x in files], ["ok", "year"])
+
     def test_attached_bonus_and_deferred_sibling_directories(self):
         for count, aliases, kept in ((4, ["Example Film"], 4), (5, [], 5), (5, ["Example Film"], 0)):
             with self.subTest(count=count, aliases=aliases):
@@ -1373,6 +1385,8 @@ class BridgeChecks(unittest.TestCase):
              patch.object(magnet, "torrentio_query", return_value=[]):
             engine.init(state, None)
             found = json.loads(engine.streams("all", "movie", "tt1856101", -1, -1, 0))
+            # Finish the share-history write before removing the temporary database.
+            engine.RECORD_POOL.submit(lambda: None).result(timeout=3)
             self.assertEqual({item["name"] for item in found}, {*names[:2], owned_name})
             self.assertTrue(next(item for item in found if item["name"] == owned_name)["owned"])
             torrents = json.loads(engine.magnet_streams("movie", "tt1856101", -1, -1))
@@ -2439,6 +2453,95 @@ class GreyMatcherChecks(unittest.TestCase):
     def tearDown(self):
         grey_matcher.configure(None)
 
+    def test_scan_mixed_collection_but_not_bonus_only_folders(self):
+        titles = ["玩具总动员4", "Toy Story 4"]
+        folders = ["玩具总动员 1-4部+2部番外🔥", "玩具总动员4 导演剪辑版", "番外", "花絮", "剪辑版"]
+        root = [{"dir": True, "file_name": name, "fid": str(i + 1)} for i, name in enumerate(folders)]
+        def video(name):
+            return {"fid": name, "file_name": name, "size": 700_000_000}
+
+        main = video("Toy.Story.4.2019.2160p.mkv")
+        other = video("Toy.Story.3.2010.1080p.mkv")
+        bonus = video("玩具总动员4.2019.番外.mp4")
+        pages = {"0": root, "1": [main, other, bonus], "2": [video("玩具总动员4.2019.mp4")]}
+        def request(url, *args, **kwargs):
+            if "/token?" in url:
+                return {"data": {"stoken": "token"}}
+            parent = url.split("pdir_fid=")[1].split("&")[0]
+            return {"data": {"list": pages[parent]}}
+
+        with patch.object(search, "request", side_effect=request):
+            rows = search.files("quark", {"url": "https://pan.quark.cn/s/mixedextras"}, titles=titles, year="2019")
+        codes = {row["name"]: grey_matcher.route_candidate(row, titles, "2019", None, None) for row in rows}
+        self.assertEqual(codes, {main["file_name"]: "ok", bonus["file_name"]: "extra", "玩具总动员4.2019.mp4": "ok"})
+        restored = next(row for row in rows if row["name"] == main["file_name"])
+        self.assertEqual(restored["folders"], [folders[0]])
+
+    def test_joined_episodes_keep_ranges_and_discrete_numbers_distinct(self):
+        for marker, accepted in [
+            ("S01E01-S01E03", {1, 2, 3}), ("S01E01~E03", {1, 2, 3}),
+            ("S01.E01-S01.E03", {1, 2, 3}), ("S1 E1 — S1 E3", {1, 2, 3}),
+            ("S01EP01-EP03", {1, 2, 3}), ("第1季 第1-3集", {1, 2, 3}),
+            ("第一季第一集至第三集", {1, 2, 3}), ("S01E01~03", {1, 2, 3}),
+            ("第1季 第1-3集.预告", set()), ("S01E01-1080p", {1}),
+            ("S01E01+S01E03+S01E04", {1, 3, 4}), ("S01E01+E03+E04", {1, 3, 4}),
+            ("S01E01+S01E03", {1, 3}), ("S01E01-S02E03", set()),
+            ("S01E01.S01E03", set()), ("S01E01-S01E03.花絮", set()),
+        ]:
+            with self.subTest(marker=marker):
+                row = {"name": f"怪诞小镇.{marker}.1080p.mkv"}
+                self.assertEqual({ep for ep in range(1, 5)
+                                  if grey_matcher.route_candidate(row, ["怪诞小镇"], "", 1, ep) == "ok"}, accepted)
+                self.assertNotEqual(grey_matcher.route_candidate(row, ["怪诞小镇"], "", 2, 2), "ok")
+
+    def test_episode_range_requires_an_unambiguous_season_folder(self):
+        for folders, expected in [
+            (["第一至三季", "第二季"], {1, 2, 3}), (["第一季"], set()),
+            (["S01-S03"], set()), ([], set()),
+        ]:
+            with self.subTest(folders=folders):
+                row = {"name": "怪诞小镇.第1集到第3集.mkv", "folders": folders}
+                self.assertEqual({ep for ep in range(1, 5) if grey_matcher.route_candidate(
+                    row, ["怪诞小镇"], "", 2, ep, multi=True) == "ok"}, expected)
+
+    def test_numeric_release_tags_do_not_expand_episode_ranges(self):
+        for tag in ("2024", "4K", "1080", "60fps", "10bit", "5.1", "2160p"):
+            with self.subTest(tag=tag):
+                row = {"name": f"怪诞小镇.S01E01-{tag}.mkv"}
+                self.assertEqual([ep for ep in (1, 2, 4, 100)
+                                  if grey_matcher.route_candidate(row, ["怪诞小镇"], "", 1, ep) == "ok"], [1])
+
+    def test_movie_collection_needs_matching_folder_part_and_year(self):
+        titles = ["玩具总动员5", "Toy Story 5"]
+        name = "第5部.2026.1080p.CHS&ENG.mp4"
+        folder = "[动漫]玩具总动员 1-5部"
+        def route(filename, parent):
+            item = {"name": filename, "folders": ["玩具总动员系列", parent]}
+            code = grey_matcher.route_candidate(item, titles, "2026", None, None)
+            self.assertEqual(item["name"], filename)
+            return code
+
+        self.assertEqual(route(name, folder), "ok")
+        self.assertEqual(route("第五部.2026.mkv", "Toy Story 系列"), "ok")
+        for filename, parent in (
+            (name, "另一部电影 1-5部"), (name, "玩具总动员 1-4部"),
+            ("第4部.2026.mp4", folder), ("第5部.2019.mp4", folder),
+            ("第5部.1080p.mp4", folder), ("第5部.2026.花絮.mp4", folder),
+            ("第5部.2026.Other.Movie.mp4", folder), ("第5部.2026.S01E02.mp4", folder),
+        ):
+            with self.subTest(filename=filename, parent=parent):
+                self.assertNotEqual(route(filename, parent), "ok")
+
+    def test_display_tag_on_exact_movie_share_requires_a_single_video(self):
+        def route(note, count):
+            item = {"name": "01.mkv", "video_count": count, "share_note": note, "share_notes": [note]}
+            return grey_matcher.route_candidate(item, ["玩具总动员5"], "2026", None, None)
+
+        self.assertEqual(route("玩具总动员5（真彩）", 1), "ok")
+        self.assertNotEqual(route("玩具总动员5（真彩）", 2), "ok")
+        self.assertNotEqual(route("玩具总动员4（真彩）", 1), "ok")
+        self.assertNotEqual(route("玩具总动员5（预告）", 1), "ok")
+
     def test_release_names_preserve_episode_and_season_constraints(self):
         cases = [
             ("人间正道是沧桑", "人间正道是沧桑02.mp4"),
@@ -2490,13 +2593,15 @@ class GreyMatcherChecks(unittest.TestCase):
                 self.assertEqual(grey_matcher.route_candidate(item, ["节目名"], "", 1, 2, released), reason)
 
     def test_dimensions_do_not_hide_movie_years_during_listing_or_routing(self):
-        names = ["示例电影.1920x1080.mkv", "示例电影.2020.1920x1080.mkv", "示例电影.1920×1080.2024.mkv"]
+        names = ["示例电影.1920x1080.mkv", "示例电影.2020.1920x1080.mkv", "示例电影.1920×1080.2024.mkv",
+                 "示例电影.1920*1080.mkv", "示例电影.1080×1920.mkv", "示例电影.1920*1080.2020.mkv"]
         rows = [{"fid": str(i), "file_name": n, "size": 500_000_000} for i, n in enumerate(names)]
         with patch.object(search, "request", side_effect=[{"data": {"stoken": "t"}}, {"data": {"list": rows}}]):
             files = search.files("quark", {"url": "https://pan.quark.cn/s/dimensions"},
                                  titles=["示例电影"], year="2025")
-        self.assertEqual([f["name"] for f in files], [names[0], names[2]])
-        for name, reason in zip(names + ["示例电影.1920.mkv"], ["ok", "year", "year_adjacent", "year"]):
+        self.assertEqual([f["name"] for f in files], [names[0], names[2], names[3], names[4]])
+        expected_codes = ["ok", "year", "year_adjacent", "ok", "ok", "year", "year"]
+        for name, reason in zip(names + ["示例电影.1920.mkv"], expected_codes):
             self.assertEqual(grey_matcher.route_candidate({"name": name}, ["示例电影"], "2025", None, None), reason)
         for key, expected in (("folders", "ok"), ("share_notes", "title_missing")):
             item = {"name": "正片.mkv", key: ["示例电影.1920x1080"]}
