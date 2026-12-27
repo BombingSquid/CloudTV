@@ -1,0 +1,274 @@
+<Page
+    x:Class="CloudTv.Desktop.Pages.SearchPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CloudTv.Desktop.Controls"
+    xmlns:models="using:CloudTv.Desktop.Models">
+
+    <Page.Resources>
+        <DataTemplate x:Key="SearchCardTemplate" x:DataType="models:MediaItem">
+            <controls:MediaCard Item="{x:Bind}" />
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid>
+        <ScrollViewer
+            x:Name="PageScroll"
+            VerticalScrollBarVisibility="Auto"
+            HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="30,4,30,34" Spacing="18">
+
+                <StackPanel Spacing="5">
+                    <TextBlock Text="搜索" Style="{StaticResource PageTitleStyle}" />
+                    <TextBlock
+                        Text="在 TMDB 实时中文片库中查找电影、剧集，并按题材、年份、榜单浏览。"
+                        Style="{StaticResource CaptionStyle}"
+                        FontSize="13.5" />
+                </StackPanel>
+
+                <!-- Search field -->
+                <Border
+                    Background="{StaticResource SurfaceBrush}"
+                    BorderBrush="#FF2A3F5E"
+                    BorderThickness="1"
+                    CornerRadius="14"
+                    Padding="16,2,10,2">
+                    <Grid ColumnSpacing="11">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon
+                            FontFamily="Segoe MDL2 Assets"
+                            Glyph="&#xE721;"
+                            FontSize="16"
+                            Foreground="{StaticResource TextTertiaryBrush}"
+                            VerticalAlignment="Center" />
+                        <TextBox
+                            x:Name="SearchBox"
+                            Grid.Column="1"
+                            PlaceholderText="搜索片名、演员或类型，例如：沙丘"
+                            FontSize="15"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Padding="0,10,0,10"
+                            TextChanged="SearchBox_TextChanged" />
+                        <Button
+                            x:Name="ClearButton"
+                            Grid.Column="2"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Width="30"
+                            Height="30"
+                            Padding="0"
+                            CornerRadius="15"
+                            Click="ClearButton_Click"
+                            Visibility="Collapsed"
+                            AutomationProperties.Name="清空搜索">
+                            <FontIcon
+                                FontFamily="Segoe MDL2 Assets"
+                                Glyph="&#xE711;"
+                                FontSize="11" />
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- Quick searches -->
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <TextBlock
+                        Text="热门搜索"
+                        FontSize="12"
+                        Foreground="{StaticResource TextTertiaryBrush}"
+                        VerticalAlignment="Center"
+                        Margin="0,0,3,0" />
+                    <Button Style="{StaticResource PillButtonStyle}" Content="科幻" Tag="科幻" Click="QuickSearch_Click" />
+                    <Button Style="{StaticResource PillButtonStyle}" Content="沙丘" Tag="沙丘" Click="QuickSearch_Click" />
+                    <Button Style="{StaticResource PillButtonStyle}" Content="基里安·墨菲" Tag="基里安·墨菲" Click="QuickSearch_Click" />
+                    <Button Style="{StaticResource PillButtonStyle}" Content="动画" Tag="动画" Click="QuickSearch_Click" />
+                    <Button Style="{StaticResource PillButtonStyle}" Content="剧集" Tag="剧集" Click="QuickSearch_Click" />
+                </StackPanel>
+
+                <!-- Type filters and count -->
+                <Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button
+                            x:Name="FilterAll"
+                            Style="{StaticResource PillButtonStyle}"
+                            Content="全部"
+                            Tag="all"
+                            Click="Filter_Click" />
+                        <Button
+                            x:Name="FilterMovie"
+                            Style="{StaticResource PillButtonStyle}"
+                            Content="电影"
+                            Tag="movie"
+                            Click="Filter_Click" />
+                        <Button
+                            x:Name="FilterSeries"
+                            Style="{StaticResource PillButtonStyle}"
+                            Content="剧集"
+                            Tag="series"
+                            Click="Filter_Click" />
+                    </StackPanel>
+                    <TextBlock
+                        x:Name="ResultSummary"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        FontSize="12.5"
+                        Foreground="{StaticResource TextTertiaryBrush}" />
+                </Grid>
+
+                <!-- Live TMDB browse filters -->
+                <StackPanel Orientation="Horizontal" Spacing="9">
+                    <TextBlock
+                        Text="题材"
+                        FontSize="12.5"
+                        Foreground="{StaticResource TextTertiaryBrush}"
+                        VerticalAlignment="Center" />
+                    <ComboBox
+                        x:Name="GenreFilter"
+                        Width="150"
+                        SelectionChanged="BrowseFilter_SelectionChanged" />
+                    <TextBlock
+                        Text="年份"
+                        FontSize="12.5"
+                        Foreground="{StaticResource TextTertiaryBrush}"
+                        VerticalAlignment="Center" />
+                    <ComboBox
+                        x:Name="YearFilter"
+                        Width="125"
+                        SelectionChanged="BrowseFilter_SelectionChanged" />
+                    <TextBlock
+                        Text="榜单"
+                        FontSize="12.5"
+                        Foreground="{StaticResource TextTertiaryBrush}"
+                        VerticalAlignment="Center" />
+                    <ComboBox
+                        x:Name="SortFilter"
+                        Width="140"
+                        SelectionChanged="BrowseFilter_SelectionChanged" />
+                    <Button
+                        Content="清除筛选"
+                        Style="{StaticResource PillButtonStyle}"
+                        Click="ClearBrowseFilters_Click" />
+                </StackPanel>
+
+                <!-- Results -->
+                <StackPanel x:Name="ResultsPanel" Spacing="13" Visibility="Collapsed">
+                    <TextBlock
+                        x:Name="ResultTitle"
+                        FontSize="18"
+                        FontWeight="SemiBold"
+                        Foreground="{StaticResource TextPrimaryBrush}" />
+                    <ItemsRepeater
+                        x:Name="ResultsRepeater"
+                        ItemTemplate="{StaticResource SearchCardTemplate}">
+                        <ItemsRepeater.Layout>
+                            <UniformGridLayout
+                                MinItemWidth="168"
+                                MinItemHeight="302"
+                                MinColumnSpacing="16"
+                                MinRowSpacing="22"
+                                ItemsStretch="Fill" />
+                        </ItemsRepeater.Layout>
+                    </ItemsRepeater>
+                </StackPanel>
+
+                <!-- Live metadata search (TMDB zh addon) -->
+                <StackPanel x:Name="OnlineSection" Spacing="12">
+                    <Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock
+                                x:Name="OnlineSectionTitle"
+                                Text="TMDB 实时片库"
+                                FontSize="18"
+                                FontWeight="SemiBold"
+                                Foreground="{StaticResource TextPrimaryBrush}" />
+                            <Border Style="{StaticResource TagBorderStyle}" VerticalAlignment="Center">
+                                <TextBlock Text="TMDB 中文 · 实时" Style="{StaticResource TagTextStyle}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock
+                            x:Name="OnlineCountText"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            FontSize="12.5"
+                            Foreground="{StaticResource TextTertiaryBrush}" />
+                    </Grid>
+
+                    <StackPanel x:Name="OnlineLoading" Orientation="Horizontal" Spacing="8">
+                        <ProgressRing
+                            IsActive="True"
+                            Width="18"
+                            Height="18"
+                            Foreground="{StaticResource AccentBrush}" />
+                        <TextBlock
+                            x:Name="OnlineStatusText"
+                            Text="正在加载 TMDB 实时片库…"
+                            FontSize="12.5"
+                            Foreground="{StaticResource TextSecondaryBrush}"
+                            VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <TextBlock
+                        x:Name="OnlineErrorText"
+                        Visibility="Collapsed"
+                        FontSize="12.5"
+                        Foreground="{StaticResource DangerBrush}"
+                        TextWrapping="Wrap" />
+
+                    <ItemsRepeater x:Name="OnlineRepeater" ItemTemplate="{StaticResource SearchCardTemplate}">
+                        <ItemsRepeater.Layout>
+                            <UniformGridLayout
+                                MinItemWidth="168"
+                                MinItemHeight="302"
+                                MinColumnSpacing="16"
+                                MinRowSpacing="22"
+                                ItemsStretch="Fill" />
+                        </ItemsRepeater.Layout>
+                    </ItemsRepeater>
+                </StackPanel>
+
+                <StackPanel
+                    x:Name="EmptyPanel"
+                    Visibility="Collapsed"
+                    HorizontalAlignment="Center"
+                    Spacing="10"
+                    Margin="0,48,0,0">
+                    <Border
+                        Width="72"
+                        Height="72"
+                        CornerRadius="36"
+                        Background="{StaticResource SurfaceBrush}"
+                        BorderBrush="{StaticResource HairlineBrush}"
+                        BorderThickness="1"
+                        HorizontalAlignment="Center">
+                        <FontIcon
+                            FontFamily="Segoe MDL2 Assets"
+                            Glyph="&#xE721;"
+                            FontSize="26"
+                            Foreground="{StaticResource TextTertiaryBrush}" />
+                    </Border>
+                    <TextBlock
+                        Text="没有找到相关作品"
+                        FontSize="20"
+                        FontWeight="SemiBold"
+                        Foreground="{StaticResource TextPrimaryBrush}"
+                        HorizontalAlignment="Center" />
+                    <TextBlock
+                        x:Name="EmptyHint"
+                        Text="换个关键词，或清空条件看看全部片单。"
+                        FontSize="13"
+                        Foreground="{StaticResource TextTertiaryBrush}"
+                        HorizontalAlignment="Center" />
+                    <Button
+                        Content="清空搜索条件"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        HorizontalAlignment="Center"
+                        Click="Reset_Click"
+                        Margin="0,5,0,0" />
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

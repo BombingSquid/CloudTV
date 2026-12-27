@@ -1,0 +1,345 @@
+<Page
+    x:Class="CloudTv.Desktop.Pages.HomePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CloudTv.Desktop.Controls"
+    xmlns:models="using:CloudTv.Desktop.Models">
+
+    <Page.Resources>
+        <DataTemplate x:Key="MediaCardTemplate" x:DataType="models:MediaItem">
+            <controls:MediaCard Item="{x:Bind}" />
+        </DataTemplate>
+        <DataTemplate x:Key="ContinueCardTemplate" x:DataType="models:HistoryEntry">
+            <Button
+                Style="{StaticResource CardButtonStyle}"
+                Click="ContinueEntry_Click"
+                Tag="{x:Bind}"
+                AutomationProperties.Name="{x:Bind Media.Title}">
+                <StackPanel Spacing="7" Width="168">
+                    <Border
+                        Width="168"
+                        Height="252"
+                        CornerRadius="12"
+                        Background="#FF111C2E">
+                        <Image
+                            Source="{x:Bind Media.PosterImage}"
+                            Stretch="UniformToFill" />
+                    </Border>
+                    <TextBlock
+                        Text="{x:Bind Media.Title}"
+                        FontSize="15"
+                        FontWeight="SemiBold"
+                        Foreground="{StaticResource TextPrimaryBrush}"
+                        TextTrimming="CharacterEllipsis" />
+                    <TextBlock
+                        Text="{x:Bind MetaLine}"
+                        FontSize="12"
+                        Foreground="{StaticResource TextTertiaryBrush}"
+                        TextTrimming="CharacterEllipsis" />
+                    <TextBlock
+                        Text="{x:Bind ProgressLabel}"
+                        FontSize="11.5"
+                        Foreground="{StaticResource AccentBrush}" />
+                    <ProgressBar
+                        Value="{x:Bind ProgressFraction}"
+                        Maximum="1"
+                        Height="4"
+                        Visibility="{x:Bind ProgressVisibility}"
+                        Foreground="{StaticResource AccentBrush}"
+                        Background="{StaticResource HairlineBrush}" />
+                </StackPanel>
+            </Button>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid>
+        <ScrollViewer
+            x:Name="PageScroll"
+            VerticalScrollBarVisibility="Auto"
+            HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="30,4,30,32" Spacing="26">
+
+                <!-- Page heading -->
+                <Grid>
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="发现" Style="{StaticResource PageTitleStyle}" />
+                        <TextBlock
+                            x:Name="DiscoverSubtitleText"
+                            Text="从片单到片源，把今晚想看的电影定下来。"
+                            Style="{StaticResource CaptionStyle}"
+                            FontSize="13.5" />
+                    </StackPanel>
+                    <Button
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        Width="232"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Click="GoSearch_Click"
+                        Padding="14,9,14,9">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon
+                                FontFamily="Segoe MDL2 Assets"
+                                Glyph="&#xE721;"
+                                FontSize="13"
+                                Foreground="{StaticResource TextTertiaryBrush}" />
+                            <TextBlock
+                                Text="搜索片名、演员、类型"
+                                FontSize="13"
+                                FontWeight="Normal"
+                                Foreground="{StaticResource TextTertiaryBrush}" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- Weekly pick hero -->
+                <Border
+                    Height="316"
+                    CornerRadius="20"
+                    Background="#FF101B2D"
+                    BorderBrush="{StaticResource HairlineBrush}"
+                    BorderThickness="1">
+                    <Grid>
+                        <Image x:Name="HeroImage" Stretch="UniformToFill" />
+                        <Rectangle>
+                            <Rectangle.Fill>
+                                <LinearGradientBrush StartPoint="0,0.35" EndPoint="1,0.6">
+                                    <GradientStop Color="#FA060B16" Offset="0" />
+                                    <GradientStop Color="#EE060B16" Offset="0.36" />
+                                    <GradientStop Color="#80060B16" Offset="0.64" />
+                                    <GradientStop Color="#26060B16" Offset="1" />
+                                </LinearGradientBrush>
+                            </Rectangle.Fill>
+                        </Rectangle>
+                        <Rectangle VerticalAlignment="Bottom" Height="150">
+                            <Rectangle.Fill>
+                                <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                                    <GradientStop Color="#FA060B16" Offset="0" />
+                                    <GradientStop Color="#00060B16" Offset="1" />
+                                </LinearGradientBrush>
+                            </Rectangle.Fill>
+                        </Rectangle>
+
+                        <Border
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Top"
+                            Margin="18"
+                            Background="#A60A1322"
+                            CornerRadius="8"
+                            Padding="10,5">
+                            <TextBlock
+                                Text="WEEKLY PICK"
+                                FontSize="10"
+                                CharacterSpacing="130"
+                                FontWeight="SemiBold"
+                                Foreground="#FFCFE6FF" />
+                        </Border>
+
+                        <StackPanel
+                            VerticalAlignment="Bottom"
+                            Margin="30,0,30,24"
+                            Spacing="8">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Border Background="#2E6CC8FF" CornerRadius="6" Padding="8,3">
+                                    <TextBlock
+                                        x:Name="HeroKicker"
+                                        FontSize="11"
+                                        FontWeight="SemiBold"
+                                        Foreground="{StaticResource AccentBrush}"
+                                        CharacterSpacing="30" />
+                                </Border>
+                                <Border Background="#33000000" CornerRadius="6" Padding="8,3">
+                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                        <FontIcon
+                                            FontFamily="Segoe MDL2 Assets"
+                                            Glyph="&#xE735;"
+                                            FontSize="10"
+                                            Foreground="{StaticResource WarmBrush}" />
+                                        <TextBlock
+                                            x:Name="HeroRating"
+                                            FontSize="11.5"
+                                            FontWeight="SemiBold"
+                                            Foreground="{StaticResource WarmBrush}" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <TextBlock
+                                x:Name="HeroTitle"
+                                FontSize="40"
+                                FontWeight="Bold"
+                                Foreground="White"
+                                LineHeight="48" />
+                            <TextBlock
+                                x:Name="HeroMeta"
+                                FontSize="13.5"
+                                Foreground="#FFD8E4F5"
+                                TextTrimming="CharacterEllipsis" />
+                            <TextBlock
+                                x:Name="HeroOverview"
+                                FontSize="14"
+                                Foreground="#FFE0E9F5"
+                                TextWrapping="Wrap"
+                                TextTrimming="CharacterEllipsis"
+                                MaxLines="2"
+                                MaxWidth="540"
+                                HorizontalAlignment="Left"
+                                LineHeight="23" />
+
+                            <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,5,0,0">
+                                <Button Style="{StaticResource PrimaryButtonStyle}" Click="HeroDetail_Click">
+                                    <StackPanel Orientation="Horizontal" Spacing="7">
+                                        <FontIcon
+                                            FontFamily="Segoe MDL2 Assets"
+                                            Glyph="&#xE768;"
+                                            FontSize="12" />
+                                        <TextBlock Text="查看详情" FontWeight="SemiBold" FontSize="14" />
+                                    </StackPanel>
+                                </Button>
+                                <Button
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Click="HeroShuffle_Click"
+                                    Background="#26FFFFFF"
+                                    BorderBrush="#55FFFFFF"
+                                    Foreground="White"
+                                    Padding="16,9,16,9">
+                                    <TextBlock Text="换一部" FontWeight="SemiBold" FontSize="14" Foreground="White" />
+                                </Button>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel
+                            x:Name="HeroDots"
+                            Orientation="Horizontal"
+                            Spacing="6"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Bottom"
+                            Margin="0,0,26,30" />
+                    </Grid>
+                </Border>
+
+                <!-- Continue watching (shown only when history exists) -->
+                <StackPanel x:Name="ContinueSection" Spacing="12" Visibility="Collapsed">
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="继续观看" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="接着上次打开的片源继续" Style="{StaticResource CaptionStyle}" />
+                    </StackPanel>
+                    <ScrollViewer
+                        HorizontalScrollBarVisibility="Auto"
+                        VerticalScrollBarVisibility="Disabled"
+                        HorizontalScrollMode="Enabled"
+                        VerticalScrollMode="Disabled">
+                        <ItemsRepeater
+                            x:Name="ContinueRepeater"
+                            ItemTemplate="{StaticResource ContinueCardTemplate}">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Orientation="Horizontal" Spacing="16" />
+                            </ItemsRepeater.Layout>
+                        </ItemsRepeater>
+                    </ScrollViewer>
+                </StackPanel>
+
+                <!-- Movies -->
+                <StackPanel Spacing="12">
+                    <Grid>
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="热门电影" Style="{StaticResource SectionTitleStyle}" />
+                            <TextBlock Text="口碑与热度都在线，挑一部开始今晚的放映" Style="{StaticResource CaptionStyle}" />
+                        </StackPanel>
+                        <Button
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource PillButtonStyle}"
+                            Click="ViewAllMovies_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <TextBlock Text="查看全部" FontSize="12.5" />
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Glyph="&#xE76C;"
+                                    FontSize="10"
+                                    VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                    <ScrollViewer
+                        HorizontalScrollBarVisibility="Auto"
+                        VerticalScrollBarVisibility="Disabled"
+                        HorizontalScrollMode="Enabled"
+                        VerticalScrollMode="Disabled">
+                        <ItemsRepeater
+                            x:Name="MoviesRepeater"
+                            ItemTemplate="{StaticResource MediaCardTemplate}">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Orientation="Horizontal" Spacing="16" />
+                            </ItemsRepeater.Layout>
+                        </ItemsRepeater>
+                    </ScrollViewer>
+                </StackPanel>
+
+                <!-- Series -->
+                <StackPanel Spacing="12">
+                    <Grid>
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="高分剧集" Style="{StaticResource SectionTitleStyle}" />
+                            <TextBlock Text="一集入坑，整季连看更过瘾" Style="{StaticResource CaptionStyle}" />
+                        </StackPanel>
+                        <Button
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource PillButtonStyle}"
+                            Click="ViewAllSeries_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <TextBlock Text="查看全部" FontSize="12.5" />
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Glyph="&#xE76C;"
+                                    FontSize="10"
+                                    VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                    <ScrollViewer
+                        HorizontalScrollBarVisibility="Auto"
+                        VerticalScrollBarVisibility="Disabled"
+                        HorizontalScrollMode="Enabled"
+                        VerticalScrollMode="Disabled">
+                        <ItemsRepeater
+                            x:Name="SeriesRepeater"
+                            ItemTemplate="{StaticResource MediaCardTemplate}">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Orientation="Horizontal" Spacing="16" />
+                            </ItemsRepeater.Layout>
+                        </ItemsRepeater>
+                    </ScrollViewer>
+                </StackPanel>
+
+                <!-- Favorites (shown only when the user has favorites) -->
+                <StackPanel x:Name="FavoriteSection" Spacing="12" Visibility="Collapsed">
+                    <StackPanel Spacing="3">
+                        <TextBlock Text="我的收藏" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="你收藏的片单" Style="{StaticResource CaptionStyle}" />
+                    </StackPanel>
+                    <ScrollViewer
+                        HorizontalScrollBarVisibility="Auto"
+                        VerticalScrollBarVisibility="Disabled"
+                        HorizontalScrollMode="Enabled"
+                        VerticalScrollMode="Disabled">
+                        <ItemsRepeater
+                            x:Name="FavoritesRepeater"
+                            ItemTemplate="{StaticResource MediaCardTemplate}">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Orientation="Horizontal" Spacing="16" />
+                            </ItemsRepeater.Layout>
+                        </ItemsRepeater>
+                    </ScrollViewer>
+                </StackPanel>
+
+                <TextBlock
+                    Text="TMDB 实时热门片单 · 图片来自 TMDB / Cinemeta"
+                    FontSize="11"
+                    Foreground="{StaticResource TextTertiaryBrush}"
+                    HorizontalAlignment="Center"
+                    Margin="0,2,0,0" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

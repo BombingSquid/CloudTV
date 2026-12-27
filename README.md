@@ -7,12 +7,15 @@
 <p align="center">从浏览片单到选源播放，在电视和手机上都能独立完成。</p>
 <p align="center">
   <a href="https://github.com/BombingSquid/CloudTV/releases">下载 APK</a> ·
+  <a href="https://github.com/Samuel5945/CloudTV/releases/latest">下载 Windows 版</a> ·
   <a href="android/README.md">电视版说明</a> ·
   <a href="android/mobile/README.md">手机版说明</a> ·
   <a href="LICENSE">GPL-3.0</a>
 </p>
 
 CloudTV 是一款面向 Android TV 和 Android 手机的影视浏览与播放应用。你可以先逛电影和剧集片单，按题材、年代或地区挑选，再从影片详情或某一集直接查找可用片源。
+
+> **Windows 版**：`windows/` 里还有一个原生 Windows 客户端（WinUI 3 + mpv），支持 TMDB 实时发现 / 搜索、Torrentio / Knaben 磁力源、libtorrent 边下边播、夸克 / 百度网盘扫码登录与公开分享的解析 / 转存 / 播放、字幕、真全屏和历史续播。下载见 [Windows Release](https://github.com/Samuel5945/CloudTV/releases/latest)，详细说明见 [windows/README.md](windows/README.md)。
 
 - **浏览选片**　查看横版剧照、海报和中文简介，收藏想看的作品，接着上次的进度看。
 - **网盘与磁力选源**　按片名、年份和季集匹配候选，再结合分辨率、音轨与字幕等信息排序。选择网盘分享后，应用会在需要时自动转存到网盘的 `TVCloud` 目录。
@@ -28,6 +31,12 @@ CloudTV 是一款面向 Android TV 和 Android 手机的影视浏览与播放应
 | **手机版** · Android 手机 | `CloudTV-Mobile-*.apk` | ARM 64 位 |
 
 两个版本均要求 Android 7.0 或更高版本，可独立安装和使用。电视或盒子需要支持 32 位 ARM 应用。`.sha256` 文件只用于校验下载是否完整。
+
+### Windows 版
+
+从 [Windows Release](https://github.com/Samuel5945/CloudTV/releases/latest) 下载 `CloudTV-Setup-0.7.0-x64.exe` 安装（Windows 10 1809+ x64，当前安装包未签名）。也可以下载 `CloudTV-win-x64.zip` 解压后直接运行 `CloudTv.exe`。这是自包含的 WinUI 3 应用，不需要另装 .NET；网盘登录在应用内「设置 → 网盘连接」扫码。详见 [windows/README.md](windows/README.md)。
+
+![CloudTV for Windows](windows/artifacts/preview.jpg)
 
 ## 使用前请了解
 
@@ -51,6 +60,15 @@ python3 android/tests/check.py
 ```
 
 构建产物位于 `.tvcloud-build/artifacts/`。构建正式版时追加 `--release`，并按构建说明配置自己的签名。请勿提交签名私钥、口令或网盘凭据。
+
+Windows 客户端需要 .NET 10 SDK（构建安装包还需要 NSIS 3）；在 `windows` 目录运行：
+
+```powershell
+pwsh .\build.ps1
+pwsh .\build-installer.ps1
+```
+
+其余说明见 [windows/README.md](windows/README.md)。
 
 ## 源码与许可
 

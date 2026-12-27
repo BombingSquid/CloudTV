@@ -1,0 +1,677 @@
+<Page
+    x:Class="CloudTv.Desktop.Pages.DetailPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:CloudTv.Desktop.Models">
+
+    <Page.Resources>
+        <DataTemplate x:Key="TagChipTemplate" x:DataType="x:String">
+            <Border Style="{StaticResource TagBorderStyle}">
+                <TextBlock Text="{x:Bind}" Style="{StaticResource TagTextStyle}" />
+            </Border>
+        </DataTemplate>
+
+        <DataTemplate x:Key="SourceTemplate" x:DataType="models:SourceCandidate">
+            <Border
+                Background="{StaticResource SurfaceBrush}"
+                BorderBrush="{StaticResource HairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="14"
+                Padding="14,12"
+                Margin="0,0,0,9">
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="44" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border
+                        Width="42"
+                        Height="42"
+                        CornerRadius="11"
+                        Background="{x:Bind ProviderBrush}"
+                        VerticalAlignment="Top"
+                        Margin="0,2,0,0">
+                        <TextBlock
+                            Text="{x:Bind ProviderGlyph}"
+                            FontSize="17"
+                            FontWeight="SemiBold"
+                            Foreground="White"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center" />
+                    </Border>
+
+                    <StackPanel Grid.Column="1" Spacing="7">
+                        <TextBlock
+                            Text="{x:Bind FileName}"
+                            FontSize="13.5"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource TextPrimaryBrush}"
+                            TextTrimming="CharacterEllipsis"
+                            MaxLines="1" />
+                        <ItemsRepeater
+                            ItemsSource="{x:Bind Tags}"
+                            ItemTemplate="{StaticResource TagChipTemplate}">
+                            <ItemsRepeater.Layout>
+                                <StackLayout Orientation="Horizontal" Spacing="6" />
+                            </ItemsRepeater.Layout>
+                        </ItemsRepeater>
+                        <TextBlock
+                            Text="{x:Bind DetailLine}"
+                            FontSize="12"
+                            Foreground="{StaticResource TextTertiaryBrush}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+
+                    <StackPanel
+                        Grid.Column="2"
+                        Orientation="Horizontal"
+                        Spacing="11"
+                        VerticalAlignment="Center">
+                        <StackPanel VerticalAlignment="Center" Spacing="1">
+                            <TextBlock
+                                Text="{x:Bind ProviderName}"
+                                FontSize="11.5"
+                                Foreground="{StaticResource TextSecondaryBrush}"
+                                HorizontalAlignment="Right" />
+                            <TextBlock
+                                Text="{x:Bind MetricText}"
+                                FontSize="11.5"
+                                Foreground="{StaticResource TextTertiaryBrush}"
+                                HorizontalAlignment="Right" />
+                        </StackPanel>
+                        <Button
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            Click="SourcePlay_Click"
+                            Tag="{x:Bind}"
+                            Padding="15,8,15,8"
+                            AutomationProperties.Name="{x:Bind ProviderName}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Glyph="&#xE768;"
+                                    FontSize="11" />
+                                <TextBlock Text="播放" FontSize="13.5" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <DataTemplate x:Key="CloudShareTemplate" x:DataType="models:CloudShare">
+            <Border
+                Background="{StaticResource SurfaceBrush}"
+                BorderBrush="{StaticResource HairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="14"
+                Padding="13,11"
+                Margin="0,0,0,8">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="36" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border
+                        Width="34"
+                        Height="34"
+                        CornerRadius="9"
+                        Background="{x:Bind ProviderBrush}"
+                        VerticalAlignment="Top">
+                        <TextBlock
+                            Text="{x:Bind ProviderGlyph}"
+                            FontSize="14"
+                            FontWeight="SemiBold"
+                            Foreground="White"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                        <TextBlock
+                            Text="{x:Bind DisplayNote}"
+                            FontSize="13.5"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource TextPrimaryBrush}"
+                            TextTrimming="CharacterEllipsis"
+                            MaxLines="1" />
+                        <TextBlock
+                            Text="{x:Bind MetaLine}"
+                            FontSize="11.5"
+                            Foreground="{StaticResource TextTertiaryBrush}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                        <Button
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Padding="10,7,10,7"
+                            Click="CloudShareFiles_Click"
+                            Tag="{x:Bind}"
+                            AutomationProperties.Name="解析并播放分享">
+                            <TextBlock Text="播放" FontSize="12.5" FontWeight="SemiBold" />
+                        </Button>
+                        <Button
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Padding="10,7,10,7"
+                            Click="CloudShareOpen_Click"
+                            Tag="{x:Bind}"
+                            AutomationProperties.Name="打开分享页">
+                            <StackPanel Orientation="Horizontal" Spacing="5">
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Glyph="&#xE774;"
+                                    FontSize="12" />
+                                <TextBlock Text="打开分享页" FontSize="12.5" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+
+        <DataTemplate x:Key="CloudShareFileTemplate" x:DataType="models:CloudShareFile">
+            <Border
+                Background="{StaticResource SurfaceBrush}"
+                BorderBrush="{StaticResource HairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="11"
+                Padding="12,8"
+                Margin="0,0,0,6">
+                <Grid ColumnSpacing="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2">
+                        <TextBlock
+                            Text="{x:Bind Name}"
+                            FontSize="13.5"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource TextPrimaryBrush}"
+                            TextTrimming="CharacterEllipsis"
+                            MaxLines="1" />
+                        <TextBlock
+                            Text="{x:Bind MetaLine}"
+                            FontSize="11.5"
+                            Foreground="{StaticResource TextTertiaryBrush}"
+                            TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <Border
+                        Grid.Column="1"
+                        Background="#FF16273E"
+                        CornerRadius="7"
+                        Padding="8,4"
+                        VerticalAlignment="Center">
+                        <TextBlock
+                            Text="{x:Bind Kind}"
+                            FontSize="11"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource AccentBrush}" />
+                    </Border>
+                    <Button
+                        Grid.Column="2"
+                        Content="转存并播放"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Padding="11,7,11,7"
+                        FontSize="12"
+                        VerticalAlignment="Center"
+                        Click="CloudShareFilePlay_Click"
+                        Tag="{x:Bind}"
+                        AutomationProperties.Name="转存到夸克网盘并播放" />
+                </Grid>
+            </Border>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid>
+        <ScrollViewer
+            x:Name="PageScroll"
+            VerticalScrollBarVisibility="Auto"
+            HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+
+                <!-- Cinematic backdrop -->
+                <Grid Height="286">
+                    <Image x:Name="BackdropImage" Stretch="UniformToFill" />
+                    <Rectangle>
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0.4" EndPoint="1,0.6">
+                                <GradientStop Color="#F2080D19" Offset="0" />
+                                <GradientStop Color="#D9080D19" Offset="0.4" />
+                                <GradientStop Color="#5C080D19" Offset="0.72" />
+                                <GradientStop Color="#26080D19" Offset="1" />
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                    <Rectangle VerticalAlignment="Bottom" Height="170">
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,1" EndPoint="0,0">
+                                <GradientStop Color="#FF080D19" Offset="0" />
+                                <GradientStop Color="#00080D19" Offset="1" />
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+
+                    <Button
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        Margin="24,2,0,0"
+                        Width="36"
+                        Height="36"
+                        Padding="0"
+                        CornerRadius="18"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Click="Back_Click"
+                        AutomationProperties.Name="返回"
+                        ToolTipService.ToolTip="返回">
+                        <FontIcon
+                            FontFamily="Segoe MDL2 Assets"
+                            Glyph="&#xE72B;"
+                            FontSize="13" />
+                    </Button>
+
+                    <StackPanel
+                        VerticalAlignment="Bottom"
+                        Margin="30,0,30,20"
+                        Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Border Background="#2E6CC8FF" CornerRadius="6" Padding="8,3">
+                                <TextBlock
+                                    x:Name="KindText"
+                                    FontSize="11"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource AccentBrush}"
+                                    CharacterSpacing="30" />
+                            </Border>
+                            <Border x:Name="HighlightChip" Background="#33000000" CornerRadius="6" Padding="8,3">
+                                <TextBlock
+                                    x:Name="HighlightText"
+                                    FontSize="11"
+                                    FontWeight="SemiBold"
+                                    Foreground="#FFD8E4F5"
+                                    CharacterSpacing="30" />
+                            </Border>
+                            <Border Background="#33000000" CornerRadius="6" Padding="8,3">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon
+                                        FontFamily="Segoe MDL2 Assets"
+                                        Glyph="&#xE735;"
+                                        FontSize="10"
+                                        Foreground="{StaticResource WarmBrush}" />
+                                    <TextBlock
+                                        x:Name="RatingText"
+                                        FontSize="11.5"
+                                        FontWeight="SemiBold"
+                                        Foreground="{StaticResource WarmBrush}" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <TextBlock
+                            x:Name="TitleText"
+                            FontSize="42"
+                            FontWeight="Bold"
+                            Foreground="White"
+                            LineHeight="52"
+                            TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            x:Name="OriginalText"
+                            FontSize="14"
+                            Foreground="#FFD4E2F5" />
+                        <TextBlock
+                            x:Name="MetaText"
+                            FontSize="13.5"
+                            Foreground="#FFB6C8DE" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Poster, synopsis and actions -->
+                <Grid Margin="30,18,30,0" ColumnSpacing="22">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="176" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border
+                        Width="176"
+                        Height="264"
+                        CornerRadius="14"
+                        Background="#FF111C2E"
+                        BorderBrush="{StaticResource HairlineBrush}"
+                        BorderThickness="1">
+                        <Image x:Name="PosterImage" Stretch="UniformToFill" />
+                    </Border>
+
+                    <StackPanel Grid.Column="1" Spacing="11" Margin="0,2,0,0">
+                        <TextBlock
+                            x:Name="OverviewText"
+                            FontSize="14"
+                            Foreground="#FFCFDCEC"
+                            TextWrapping="Wrap"
+                            LineHeight="24" />
+
+                        <StackPanel x:Name="CreditRow" Orientation="Horizontal" Spacing="8">
+                            <TextBlock x:Name="CreditLabel" Text="主演" FontSize="12.5" Foreground="{StaticResource TextTertiaryBrush}" />
+                            <TextBlock
+                                x:Name="CastText"
+                                FontSize="13"
+                                Foreground="{StaticResource TextSecondaryBrush}"
+                                TextWrapping="Wrap"
+                                MaxWidth="540"
+                                HorizontalAlignment="Left" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock
+                                Text="类型"
+                                FontSize="12.5"
+                                Foreground="{StaticResource TextTertiaryBrush}"
+                                VerticalAlignment="Center" />
+                            <ItemsRepeater x:Name="GenreRepeater" ItemTemplate="{StaticResource TagChipTemplate}">
+                                <ItemsRepeater.Layout>
+                                    <StackLayout Orientation="Horizontal" Spacing="6" />
+                                </ItemsRepeater.Layout>
+                            </ItemsRepeater>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,5,0,0">
+                            <Button Style="{StaticResource PrimaryButtonStyle}" Click="PlayTop_Click">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <FontIcon
+                                        FontFamily="Segoe MDL2 Assets"
+                                        Glyph="&#xE768;"
+                                        FontSize="12" />
+                                    <TextBlock Text="立即播放" FontWeight="SemiBold" FontSize="14" />
+                                </StackPanel>
+                            </Button>
+                            <Button
+                                x:Name="FavoriteButton"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Click="Favorite_Click"
+                                Padding="15,9,15,9">
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <FontIcon
+                                        x:Name="FavoriteIcon"
+                                        FontFamily="Segoe MDL2 Assets"
+                                        Glyph="&#xE734;"
+                                        FontSize="13" />
+                                    <TextBlock x:Name="FavoriteLabel" Text="收藏" FontWeight="SemiBold" FontSize="14" />
+                                </StackPanel>
+                            </Button>
+                            <TextBlock
+                                x:Name="SourceHint"
+                                FontSize="12.5"
+                                Foreground="{StaticResource TextTertiaryBrush}"
+                                VerticalAlignment="Center"
+                                Margin="4,0,0,0" />
+                        </StackPanel>
+
+                        <InfoBar
+                            x:Name="Notice"
+                            IsOpen="False"
+                            IsClosable="False"
+                            IsIconVisible="True"
+                            HorizontalAlignment="Left"
+                            MinWidth="360" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- Source candidates -->
+                <StackPanel x:Name="SourceSection" Margin="30,26,30,0" Spacing="12">
+                    <Grid>
+                        <StackPanel Spacing="4">
+                            <StackPanel Orientation="Horizontal" Spacing="9">
+                                <TextBlock
+                                    Text="选择片源"
+                                    FontSize="21"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <Border
+                                    x:Name="EpisodeBadge"
+                                    Background="#FF16273E"
+                                    CornerRadius="6"
+                                    Padding="7,3"
+                                    Visibility="Collapsed"
+                                    VerticalAlignment="Center">
+                                    <TextBlock
+                                        x:Name="EpisodeBadgeText"
+                                        Text="第 1 季 · 第 1 集"
+                                        FontSize="11"
+                                        Foreground="{StaticResource TextSecondaryBrush}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock x:Name="SourceSubtitle" Style="{StaticResource CaptionStyle}" />
+                        </StackPanel>
+
+                        <StackPanel
+                            Orientation="Horizontal"
+                            Spacing="8"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center">
+                            <TextBlock
+                                Text="优先"
+                                FontSize="12"
+                                Foreground="{StaticResource TextTertiaryBrush}"
+                                VerticalAlignment="Center" />
+                            <ComboBox
+                                x:Name="SourceOrderCombo"
+                                Width="120"
+                                SelectionChanged="SourceOrderCombo_SelectionChanged"
+                                AutomationProperties.Name="片源优先顺序">
+                                <ComboBoxItem Content="磁力优先" />
+                                <ComboBoxItem Content="网盘优先" />
+                            </ComboBox>
+                            <TextBlock
+                                Text="排序"
+                                FontSize="12"
+                                Foreground="{StaticResource TextTertiaryBrush}"
+                                VerticalAlignment="Center" />
+                            <ComboBox
+                                x:Name="SortCombo"
+                                Width="146"
+                                SelectionChanged="SortCombo_SelectionChanged"
+                                AutomationProperties.Name="片源排序">
+                                <ComboBoxItem Content="做种数优先" />
+                                <ComboBoxItem Content="画质优先" />
+                            </ComboBox>
+                        </StackPanel>
+                    </Grid>
+
+                    <StackPanel
+                        x:Name="EpisodeSelector"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        Visibility="Collapsed">
+                        <TextBlock
+                            Text="剧集"
+                            FontSize="12.5"
+                            Foreground="{StaticResource TextTertiaryBrush}"
+                            VerticalAlignment="Center" />
+                        <ComboBox
+                            x:Name="SeasonBox"
+                            Width="110"
+                            SelectionChanged="EpisodeBox_SelectionChanged"
+                            AutomationProperties.Name="季" />
+                        <ComboBox
+                            x:Name="EpisodeBox"
+                            Width="110"
+                            SelectionChanged="EpisodeBox_SelectionChanged"
+                            AutomationProperties.Name="集" />
+                    </StackPanel>
+
+                    <StackPanel
+                        x:Name="SourceLoadingPanel"
+                        Orientation="Horizontal"
+                        Spacing="9"
+                        Visibility="Collapsed">
+                        <ProgressRing
+                            IsActive="True"
+                            Width="18"
+                            Height="18"
+                            Foreground="{StaticResource AccentBrush}" />
+                        <TextBlock
+                            x:Name="SourceStatusText"
+                            Text="正在搜索真实片源…"
+                            FontSize="12.5"
+                            Foreground="{StaticResource TextSecondaryBrush}"
+                            VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <TextBlock
+                        x:Name="SourceErrorText"
+                        Visibility="Collapsed"
+                        FontSize="12.5"
+                        Foreground="{StaticResource DangerBrush}"
+                        TextWrapping="Wrap" />
+
+                    <TextBlock
+                        x:Name="SourceEmptyText"
+                        Visibility="Collapsed"
+                        FontSize="13"
+                        Foreground="{StaticResource TextSecondaryBrush}"
+                        TextWrapping="Wrap"
+                        Text="没有找到匹配的片源。可以换一季 / 一集，或稍后再试。" />
+
+                    <ItemsRepeater
+                        x:Name="SourceRepeater"
+                        ItemTemplate="{StaticResource SourceTemplate}" />
+
+                    <Border
+                        Background="{StaticResource AccentSoftBrush}"
+                        BorderBrush="#336CC8FF"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="13,10">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon
+                                FontFamily="Segoe MDL2 Assets"
+                                Glyph="&#xE946;"
+                                FontSize="13"
+                                Foreground="{StaticResource AccentBrush}"
+                                VerticalAlignment="Top"
+                                Margin="0,1,0,0" />
+                            <TextBlock
+                                Text="免费磁力：以上候选来自 Torrentio 与 Knaben 的公开索引，选择后会通过 P2P 边下边播（MonoTorrent + mpv）。做种数与文件信息来自索引，可能随时间变化。请只访问你有权使用的内容；网盘分享可在下方单独搜索，夸克 / 百度可登录后转存并播放。"
+                                FontSize="12.5"
+                                Foreground="{StaticResource TextSecondaryBrush}"
+                                TextWrapping="Wrap"
+                                LineHeight="20"
+                                MaxWidth="720" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Height="1" Background="{StaticResource HairlineBrush}" Margin="0,10,0,0" />
+
+                    <Grid>
+                        <StackPanel Spacing="3">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock
+                                    Text="网盘分享"
+                                    FontSize="21"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <Border Style="{StaticResource TagBorderStyle}" VerticalAlignment="Center">
+                                    <TextBlock Text="PanSou 公开索引" Style="{StaticResource TagTextStyle}" />
+                                </Border>
+                            </StackPanel>
+                            <TextBlock
+                                x:Name="CloudShareSubtitle"
+                                Text="搜索夸克网盘 / 百度网盘的公开分享链接；点「打开分享页」在浏览器中查看。"
+                                Style="{StaticResource CaptionStyle}" />
+                        </StackPanel>
+                        <Button
+                            x:Name="SearchCloudSharesButton"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Center"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Click="SearchCloudShares_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Glyph="&#xE721;"
+                                    FontSize="12" />
+                                <TextBlock Text="搜索网盘分享" FontSize="13.5" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBox
+                            x:Name="ManualShareBox"
+                            Width="560"
+                            PlaceholderText="或粘贴分享链接（夸克 / 百度，可带提取码）"
+                            FontSize="12.5"
+                            KeyDown="ManualShareBox_KeyDown" />
+                        <Button
+                            x:Name="ImportShareButton"
+                            Content="解析分享"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Padding="12,6,12,6"
+                            FontSize="12.5"
+                            Click="ImportShare_Click" />
+                    </StackPanel>
+
+                    <StackPanel x:Name="CloudShareLoading" Visibility="Collapsed" Orientation="Horizontal" Spacing="9">
+                        <ProgressRing
+                            IsActive="True"
+                            Width="18"
+                            Height="18"
+                            Foreground="{StaticResource AccentBrush}" />
+                        <TextBlock
+                            x:Name="CloudShareStatusText"
+                            Text="正在搜索网盘分享，首次可能需要十余秒…"
+                            FontSize="12.5"
+                            Foreground="{StaticResource TextSecondaryBrush}"
+                            VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <TextBlock
+                        x:Name="CloudShareMessage"
+                        Visibility="Collapsed"
+                        FontSize="12.5"
+                        Foreground="{StaticResource TextSecondaryBrush}"
+                        TextWrapping="Wrap" />
+
+                    <ItemsRepeater
+                        x:Name="CloudShareRepeater"
+                        ItemTemplate="{StaticResource CloudShareTemplate}" />
+
+                    <StackPanel x:Name="CloudShareFilesLoading" Visibility="Collapsed" Orientation="Horizontal" Spacing="9">
+                        <ProgressRing
+                            IsActive="True"
+                            Width="18"
+                            Height="18"
+                            Foreground="{StaticResource AccentBrush}" />
+                        <TextBlock
+                            x:Name="CloudShareFilesStatusText"
+                            Text="正在解析分享文件…"
+                            FontSize="12.5"
+                            Foreground="{StaticResource TextSecondaryBrush}"
+                            VerticalAlignment="Center" />
+                    </StackPanel>
+
+                    <StackPanel x:Name="CloudShareFilesPanel" Visibility="Collapsed" Spacing="7">
+                        <TextBlock
+                            x:Name="CloudShareFilesHeader"
+                            FontSize="15"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource TextPrimaryBrush}"
+                            TextWrapping="Wrap" />
+                        <TextBlock
+                            x:Name="CloudShareFilesSubHeader"
+                            FontSize="12"
+                            Foreground="{StaticResource TextTertiaryBrush}"
+                            TextWrapping="Wrap" />
+                        <ItemsRepeater
+                            x:Name="CloudShareFilesRepeater"
+                            ItemTemplate="{StaticResource CloudShareFileTemplate}" />
+                    </StackPanel>
+                </StackPanel>
+
+                <Border Height="20" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

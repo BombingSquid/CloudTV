@@ -1,0 +1,7 @@
+PanSou search sidecar for CloudTV for Windows
+=============================================
+Upstream: https://github.com/fish2018/pansou @ 221665fb2c9279f22af4684ea2d8c0c331eac1cc (MIT)
+Build: Go 1.27.5 windows/amd64, CGO_ENABLED=0, built with the project's android/pansou patches
+(atomic-32.patch, search.patch) plus a small Windows CLI entrypoint (cmd/tvcloud/windows_main.go).
+CLI: pansou.exe search <cache-dir> <keyword>
+Only returns public share links from the bundled PanSou plugins (aliyun / quark / baidu types).
