@@ -10,6 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import secrets
+import select
+import socket
 import sqlite3
 import ssl
 import sys
@@ -44,6 +46,7 @@ TICKETS = {}
 ACTIVE = {}
 SEARCH_LOCKS = [threading.Lock() for _ in range(32)]
 LAST_CLEANUP = 0
+CLEANUP_ENABLED = True
 LINKS = {}
 LINK_REFRESHES = {}
 SEGMENTS = {}
@@ -57,9 +60,10 @@ MEDIA_LOCK = threading.Lock()
 SERVER = None
 MEDIA_CHUNK_SIZE = 2 * 1024 * 1024
 
-def init(path, bridge):
-    global STATE
+def init(path, bridge, *, cleanup_enabled=True):
+    global STATE, CLEANUP_ENABLED
     STATE = path
+    CLEANUP_ENABLED = cleanup_enabled
     search.ENGINE = cloud.BRIDGE = bridge
     search.configure_network(bridge)
     grey_matcher.configure(bridge)
@@ -74,7 +78,7 @@ def init(path, bridge):
           touched REAL NOT NULL, PRIMARY KEY (provider, folder, version))""")
         db.execute("CREATE TABLE IF NOT EXISTS choices (media TEXT PRIMARY KEY, version TEXT NOT NULL, touched REAL NOT NULL)")
         due = db.execute("SELECT 1 FROM transfers WHERE touched < ? LIMIT 1", (time.time() - TTL,)).fetchone()
-    if due:
+    if due and CLEANUP_ENABLED:
         start_cleanup()
 
 def database():
@@ -349,7 +353,7 @@ def versions(kind, key, season, episode, generation, bucket, publish=None, prefe
     if persistent:
         with database() as db:
             work, imdb, cached, fresh = memory.aliases(db, work, imdb)
-            known = memory.load(db, search.ENGINE, work, imdb, season_key, episode_key)
+            known = memory.load(db, search.ENGINE, work, imdb, season_key, episode_key, providers)
             preferred = memory.choice(db, work, kind + "/" + key, imdb, season_key, episode_key) or preferred
     titles = tuple(dict.fromkeys([*meta_names(meta), *cached]))
     simple = matching.canonical_text(meta["name"])
@@ -618,20 +622,22 @@ def search_lock(lock, cancelled):
     finally:
         lock.release()
 
-def streams(profile, kind, key, season, episode, generation, observer=None, cancelled=None, limit=5):
-    # Both provider tabs share a single query for the selected movie or episode.
+def streams(profile, kind, key, season, episode, generation, observer=None, cancelled=None, limit=5, only_provider=None):
+    if only_provider is not None and only_provider not in search.HOSTS:
+        raise ValueError("Invalid drive")
+    providers = (only_provider,) if only_provider is not None else tuple(search.HOSTS)
     if observer is not None:
         cancelled = observer.isCancelled
     stats = search.SearchStats()
     try:
-        return _streams(profile, kind, key, season, episode, generation, observer, cancelled, limit, stats)
+        return _streams(profile, kind, key, season, episode, generation, observer, cancelled, limit, stats, providers)
     finally:
         report = getattr(search.ENGINE, "searchStats", None)
         if report:
             report(stats.report())
 
 
-def _streams(profile, kind, key, season, episode, generation, observer, cancelled, limit, stats):
+def _streams(profile, kind, key, season, episode, generation, observer, cancelled, limit, stats, providers):
     media = f"{kind}/{key}/{season}/{episode}"
     with database() as db:
         work, imdb, _, _ = memory.aliases(db, *memory.identity(kind, key, {}))
@@ -657,7 +663,7 @@ def _streams(profile, kind, key, season, episode, generation, observer, cancelle
         now = time.monotonic()
         batches, pending, completed = {}, [], set()
         with LOCK:
-            for provider in search.HOSTS:
+            for provider in providers:
                 deadline, rows, complete = VERSIONS.get((*cache_key, provider), (0, [], False))
                 if deadline > now:
                     batches[provider] = rows
@@ -742,7 +748,7 @@ def prune():
             ACTIVE.pop(ticket, None)
             RECORDED.discard(ticket)
 
-def resolve_drive_file(item, ticket=None):
+def resolve_drive_file(item, ticket=None, check_active=lambda: None):
     if item["provider"] == "aliyun" and not item.get("path"):
         cloud.ali_tv_access()
     # Owned library files are outside the app's transfer-cleanup folders.
@@ -762,7 +768,8 @@ def resolve_drive_file(item, ticket=None):
                     db.execute("INSERT OR REPLACE INTO pending VALUES (?,?,?,?,?)",
                                (provider, parent, key, phase, time.time()))
 
-            file, parent, created = cloud.transfer(item, key, journal)
+            check_active()
+            file, parent, created = cloud.transfer(item, key, journal, check_active)
             with database() as db:
                 if created:
                     db.execute("INSERT OR REPLACE INTO transfers VALUES (?,?,?,?,?,?,?)",
@@ -779,12 +786,16 @@ def resolve_drive_file(item, ticket=None):
         return file
 
 
-def mint(ticket):
+def mint(ticket, progress=lambda stage=None: None):
     global SERVER
     with LOCK:
         _, item = TICKETS[ticket]
-    file = resolve_drive_file(item, ticket)
+    if not item.get("path"):
+        progress("transfer")
+    file = resolve_drive_file(item, ticket, progress)
+    progress("link")
     _, url, _, _ = media_link(ticket, item, file)
+    progress()
     with LOCK:
         now = time.monotonic()
         TICKETS[ticket] = (now, TICKETS.get(ticket, (now, item))[1])
@@ -793,10 +804,45 @@ def mint(ticket):
         if SERVER is None:
             SERVER = ThreadingHTTPServer(("127.0.0.1", 0), Playback)
             threading.Thread(target=SERVER.serve_forever, daemon=True).start()
-        if now - LAST_CLEANUP > 6 * 3600 or LAST_CLEANUP == 0:
+        if CLEANUP_ENABLED and (now - LAST_CLEANUP > 6 * 3600 or LAST_CLEANUP == 0):
             start_cleanup()
         suffix = ".m3u8" if urlsplit(url).path.lower().endswith(".m3u8") else ""
         return f"http://127.0.0.1:{SERVER.server_port}/tvcloud/{ticket}/stream{suffix}"
+
+
+def open_playback(ticket, observer):
+    """Return only the local URL or a fixed status. Never forward provider errors to the UI."""
+    stage = "source"
+
+    def progress(next_stage=None):
+        nonlocal stage
+        if not observer.active():
+            raise CancelledError()
+        if next_stage:
+            stage = next_stage
+            observer.stage(stage)
+
+    try:
+        return mint(ticket, progress)
+    except CancelledError:
+        return "cancelled"
+    except cloud.SessionExpired:
+        return "auth"
+    except search.ShareUnavailable:
+        return "source"
+    except cloud.TransferPending:
+        return "pending"
+    except HTTPError as error:
+        error.close()
+        if error.code in (404, 410):
+            return "source"
+        if error.code == 429:
+            return "limited"
+        return "network" if error.code == 408 or error.code >= 500 else stage
+    except (OSError, HTTPException):
+        return "network"
+    except (RuntimeError, KeyError, ValueError, IndexError):
+        return stage
 
 
 def mint_if_connected(ticket):
@@ -874,12 +920,18 @@ def start_cleanup():
     threading.Thread(target=cleanup, daemon=True).start()
 
 def cleanup():
+    # Startup cleanup must not sign in to a hidden provider. Keep its copies queued.
+    only_drive = getattr(search.ENGINE, "onlyDrive", lambda: None)
+    selected = only_drive()
     with database() as db:
-        due = db.execute("SELECT version,provider,file,folder,name,size FROM transfers WHERE touched<? ORDER BY touched, rowid LIMIT 15",
-                         (time.time() - TTL,)).fetchall()
+        due = db.execute("""SELECT version,provider,file,folder,name,size FROM transfers
+                         WHERE touched<? AND (? IS NULL OR provider=?) ORDER BY touched, rowid LIMIT 15""",
+                         (time.time() - TTL, selected, selected)).fetchall()
     for key, provider, file, parent, name, size in due:
         try:
             with cloud.TRANSFER_LOCK, database() as db:
+                if only_drive() != selected:
+                    return
                 current = db.execute("SELECT touched FROM transfers WHERE provider=? AND folder=? AND version=? AND file=?",
                                      (provider, parent, key, file)).fetchone()
                 if not current or current[0] > time.time() - TTL:
@@ -1016,12 +1068,17 @@ def media_link(ticket, item, file, rejected=None):
                 LINK_REFRESHES.pop(key, None)
 
 
+def discard_media_link(ticket, rejected):
+    with LOCK:
+        if LINKS.get(ticket) is rejected:
+            LINKS.pop(ticket)
+
+
 @contextmanager
 def playback_media(ticket, item, file, segment, byte_range, method, validator=None):
     with ExitStack() as stack:
-        cached = None
+        cached = media_link(ticket, item, file)
         for attempt in range(2):
-            cached = media_link(ticket, item, file, rejected=cached)
             _, url, headers, _ = cached
             target = segment or url
             if segment and urlsplit(segment).hostname != urlsplit(url).hostname:
@@ -1033,9 +1090,19 @@ def playback_media(ticket, item, file, segment, byte_range, method, validator=No
                 reply = stack.enter_context(open_media(target, {**headers, **extra}, method))
                 break
             except HTTPError as error:
+                if error.code not in (401, 403, 404, 410):
+                    raise
+                # Never retry identical, rejected credentials, or evict a
+                # newer link already accepted by a concurrent reader.
+                discard_media_link(ticket, cached)
                 if attempt or error.code not in (401, 403):
                     raise
                 error.close()
+                refreshed = media_link(ticket, item, file, rejected=cached)
+                if refreshed[1:] == cached[1:]:
+                    discard_media_link(ticket, refreshed)
+                    raise
+                cached = refreshed
         yield reply, target
 
 
@@ -1058,35 +1125,192 @@ def verify_media_range(reply, offset, end, total=None, validator=None):
     return last, size
 
 
-def media_range_chunks(ticket, item, file, begin, end, total, validator, cancelled, reply=None):
-    # Resume only the missing bytes; never splice a changed file or a full response into a range.
-    for attempt in range(3):
-        if cancelled.is_set():
-            raise CancelledError()
-        try:
-            with ExitStack() as stack:
-                part = reply
-                if part is None:
-                    part, _ = stack.enter_context(playback_media(
-                        ticket, item, file, None, f"bytes={begin}-{end}", "GET", validator))
-                verify_media_range(part, begin, end, total, validator)
-                while begin <= end:
-                    if cancelled.is_set():
-                        raise CancelledError()
-                    block = part.read1(min(256 * 1024, end - begin + 1))
-                    if not block:
-                        raise OSError("Truncated media byte range")
-                    begin += len(block)
-                    yield block
+class MediaRangeWindow:
+    """One transfer at a time after an open/seek. Only keep lanes that improve useful throughput."""
+    def __init__(self):
+        self.lanes = 1
+        self.rates = {}
+        self.probe_after = 0
+
+    def part_size(self, remaining):
+        # Compare the same amount of data on one lane and then two. A short
+        # probe limits both startup cost and the bytes wasted on a quick seek.
+        if not self.rates:
+            return min(MEDIA_CHUNK_SIZE, 1024**2)
+        if self.lanes == 2 and 2 not in self.rates:
+            return min(MEDIA_CHUNK_SIZE, 512 * 1024)
+        if self.lanes == 1:
+            # The foreground streams without holding the whole part in RAM.
+            # Avoid repeated round trips on a shared bottleneck.
+            return 2 * MEDIA_CHUNK_SIZE
+        if remaining > MEDIA_CHUNK_SIZE:
+            # Split the tail evenly so the final lane doesn't run alone.
+            return min(MEDIA_CHUNK_SIZE, (remaining + self.lanes - 1) // self.lanes)
+        return MEDIA_CHUNK_SIZE
+
+    def observe(self, size, elapsed, writing, now):
+        # The proxy can't see player buffer depth. A blocked local write means
+        # the player is already receiving more data than it currently wants.
+        rate = size / max(elapsed, 1e-6)
+        self.rates[self.lanes] = rate
+        if writing > 0.05 and writing > elapsed / 4:
+            self.lanes = 1
+        # Require 10% gain from each extra lane. Don't open more
+        # connections when already sustaining 16 MiB/s.
+        elif self.lanes > 1 and rate < self.rates[self.lanes - 1] * 1.1:
+            self.lanes -= 1
+        elif self.lanes < 3 and now >= self.probe_after and rate < 16 * 1024**2:
+            self.lanes += 1
             return
-        except (OSError, HTTPException) as error:
-            if attempt == 2 or (isinstance(error, HTTPError) and error.code not in (408, 500, 502, 503, 504)):
-                raise
-            if isinstance(error, HTTPError):
-                error.close()
-            if reply is not None:
-                reply.close()
-                reply = None
+        else:
+            return
+        if self.lanes == 1:
+            # When the cooldown expires, probe with two short parts again.
+            # A full-size second lane would compete with playback for 2 MiB.
+            self.rates.pop(2, None)
+        # Don't repeatedly fight for the same last-mile bandwidth on every part.
+        self.probe_after = now + 10
+
+
+class MediaRangeReader:
+    """One Quark GET. Other readers of this ticket may be seeks, downloads or subtitle analysis."""
+
+    def __init__(self, connection, ticket, item, file, offset, requested_end):
+        self.connection = connection
+        self.window = MediaRangeWindow()
+        self.media = ticket, item, file
+        self.offset = offset
+        self.requested_end = requested_end
+        self.cancelled = threading.Event()
+        self.next_poll = time.monotonic() + 0.1
+
+    def check_cancelled(self):
+        if self.cancelled.is_set():
+            raise CancelledError()
+        now = time.monotonic()
+        if now < self.next_poll:
+            return
+        self.next_poll = now + 0.1
+        # While a later range is pending we have no writes to reveal a seek.
+        # Don't consume bytes belonging to the player's next keep-alive request.
+        try:
+            poller = select.poll()
+            poller.register(self.connection, select.POLLIN)
+            if not poller.poll(0) or self.connection.recv(1, socket.MSG_PEEK):
+                return
+        except (OSError, ValueError):
+            pass
+        self.cancelled.set()
+        raise CancelledError()
+
+    @staticmethod
+    def retry(error, attempt):
+        if attempt >= 2 or isinstance(error, ssl.SSLCertVerificationError):
+            return False
+        if isinstance(error, HTTPError):
+            if error.code not in (408, 500, 502, 503, 504) or (error.headers and error.headers.get("Retry-After")):
+                return False
+            error.close()
+        return True
+
+    def open(self, stack):
+        self.first_end = self.offset + self.window.part_size(None) - 1
+        if self.requested_end is not None:
+            self.first_end = min(self.first_end, self.requested_end)
+        byte_range = f"bytes={self.offset}-{self.first_end}"
+        started = time.monotonic()
+        for attempt in range(3):
+            self.check_cancelled()
+            try:
+                self.first_attempt = attempt
+                self.first_started = time.monotonic()
+                return stack.enter_context(playback_media(*self.media, None, byte_range, "GET"))
+            except (OSError, HTTPException) as error:
+                # Don't triple a slow connection timeout when trying to start playback.
+                if time.monotonic() - started >= 5 or not self.retry(error, attempt):
+                    raise
+
+    def validate(self, reply):
+        _, self.total = verify_media_range(reply, self.offset, self.first_end)
+        self.end = min(self.requested_end, self.total - 1) if self.requested_end is not None else self.total - 1
+        etag = reply.headers.get("ETag")
+        self.validator = None
+        if etag and not etag.startswith("W/"):
+            self.validator = ("ETag", etag)
+        elif reply.headers.get("Last-Modified"):
+            self.validator = ("Last-Modified", reply.headers["Last-Modified"])
+        return self.total
+
+    def chunks(self, begin, part_size, reply=None):
+        # Resume only the missing bytes. Never splice a changed file or full response into a range.
+        end = min(begin + part_size - 1, self.end)
+        for attempt in range(self.first_attempt if reply is not None else 0, 3):
+            self.check_cancelled()
+            try:
+                with ExitStack() as stack:
+                    part = reply
+                    if part is None:
+                        part, _ = stack.enter_context(playback_media(
+                            *self.media, None, f"bytes={begin}-{end}", "GET", self.validator))
+                        verify_media_range(part, begin, end, self.total, self.validator)
+                    while begin <= end:
+                        self.check_cancelled()
+                        block = part.read1(min(256 * 1024, end - begin + 1))
+                        if not block:
+                            raise OSError("Truncated media byte range")
+                        begin += len(block)
+                        yield block
+                return
+            except (OSError, HTTPException) as error:
+                if not self.retry(error, attempt):
+                    raise
+                if reply is not None:
+                    reply.close()
+                    reply = None
+
+    def prefetch(self, begin, part_size):
+        data = bytearray()
+        for block in self.chunks(begin, part_size):
+            data.extend(block)
+        return data
+
+    def stream(self, reply, stack, send):
+        offset = self.offset
+        window = self.window
+        pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            while offset <= self.end:
+                self.check_cancelled()
+                started = self.first_started if reply is not None else time.monotonic()
+                writing = 0
+                part_size = window.part_size(self.end - offset + 1)
+                stop = min(offset + window.lanes * part_size, self.end + 1)
+                # The foreground part streams directly. The first window has
+                # one lane so the player gets all bandwidth after an open/seek.
+                pending = [pool.submit(self.prefetch, begin, part_size)
+                           for begin in range(offset + part_size, stop, part_size)]
+                for part in self.chunks(offset, part_size, reply):
+                    before = time.monotonic()
+                    send(part)
+                    writing += time.monotonic() - before
+                if reply is not None:
+                    stack.close()
+                    reply = None
+                while pending:
+                    task = pending.pop(0)
+                    while not task.done():
+                        wait((task,), timeout=0.1)
+                        self.check_cancelled()
+                    before = time.monotonic()
+                    send(task.result())
+                    writing += time.monotonic() - before
+                    del task  # Don't retain a prefetched part after falling back to one lane.
+                now = time.monotonic()
+                window.observe(stop - offset, now - started, writing, now)
+                offset = stop
+        finally:
+            self.cancelled.set()
+            pool.shutdown(wait=False, cancel_futures=True)
 
 
 def manifest_path(ticket, url):
@@ -1113,13 +1337,17 @@ def rewrite_manifest(data, base, ticket):
         ) + "\n").encode()
 
 
-def record_playback(ticket, item, file):
+def record_playback(ticket, item, file, first_byte_ms=None):
     if "media" not in item:
         return
     with LOCK:
         if ticket in RECORDED:
             return
         RECORDED.add(ticket)
+
+    report = getattr(cloud.BRIDGE, "playbackStats", None)
+    if report and first_byte_ms is not None:
+        report(f"stage=first_byte elapsedMs={first_byte_ms}")
 
     epoch = ACCOUNT_EPOCHS[item["provider"]]
     def save():
@@ -1217,6 +1445,7 @@ class Playback(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def serve_media(self, ticket, item, file, segment):
+        started = time.monotonic()
         start = self.headers.get("Range")
         offset, requested_end, part_range = 0, None, start
         suffix = None
@@ -1234,17 +1463,20 @@ class Playback(BaseHTTPRequestHandler):
                 self.send_error(416)
                 return
         # Download signatures may authorize GET only (Ali returns 403 for HEAD).
+        ranges = None
         head_probe = self.command == "HEAD"
         if head_probe:
             part_range = "bytes=-1" if suffix is not None else f"bytes={offset}-{offset}"
         # Quark's open-ended CDN response was much slower than bounded ranges on the TV.
         elif item["provider"] == "quark" and not segment and suffix is None:
-            part_end = min(offset + MEDIA_CHUNK_SIZE - 1, requested_end) if requested_end is not None else offset + MEDIA_CHUNK_SIZE - 1
-            part_range = f"bytes={offset}-{part_end}"
+            ranges = MediaRangeReader(self.connection, ticket, item, file, offset, requested_end)
         headers_sent = False
         try:
             with ExitStack() as stack:
-                reply, target = stack.enter_context(playback_media(ticket, item, file, segment, part_range, "GET"))
+                if ranges:
+                    reply, target = ranges.open(stack)
+                else:
+                    reply, target = stack.enter_context(playback_media(ticket, item, file, segment, part_range, "GET"))
                 mime = reply.headers.get("Content-Type", "").lower()
                 final_url = getattr(reply, "url", target)
                 hls = "mpegurl" in mime or urlsplit(final_url).path.lower().endswith(".m3u8")
@@ -1253,10 +1485,15 @@ class Playback(BaseHTTPRequestHandler):
                     raw = reply.read(2**20 + 1)
                     if len(raw) > 2**20 or not raw.lstrip().startswith(b"#EXTM3U"):
                         raise ValueError("Invalid HLS manifest")
+                    # A bounded read can end early without raising IncompleteRead.
+                    length = reply.headers.get("Content-Length")
+                    if length is not None and (not length.isdecimal() or int(length) != len(raw)):
+                        raise ValueError("Unexpected HLS manifest length")
+                    if reply.status == 206:
+                        verify_media_range(reply, 0, len(raw) - 1, len(raw))
                     data = rewrite_manifest(raw, final_url, ticket)
                 probed = head_probe and reply.status == 206
-                ranged = self.command == "GET" and part_range != start and not hls and reply.status == 206
-                validator = None
+                ranged = ranges is not None and not hls and reply.status == 206
                 if probed:
                     _, total = verify_media_range(reply, None if suffix is not None else offset, offset)
                     if len(reply.read1(1)) != 1:
@@ -1264,12 +1501,7 @@ class Playback(BaseHTTPRequestHandler):
                     if suffix is not None:
                         offset = max(0, total - suffix)
                 elif ranged:
-                    part_end, total = verify_media_range(reply, offset, part_end)
-                    etag = reply.headers.get("ETag")
-                    if etag and not etag.startswith("W/"):
-                        validator = ("ETag", etag)
-                    elif reply.headers.get("Last-Modified"):
-                        validator = ("Last-Modified", reply.headers["Last-Modified"])
+                    total = ranges.validate(reply)
                 self.send_response(200 if data is not None or ((probed or ranged) and not start) else reply.status)
                 etag = reply.headers.get("ETag", "")
                 if not hls and re.fullmatch(r'"[^"\r\n]*"', etag):
@@ -1297,63 +1529,27 @@ class Playback(BaseHTTPRequestHandler):
                 self.end_headers()
                 position = offset if reply.status == 206 else 0
 
+                first = True
+
                 def send_chunk(chunk):
-                    nonlocal position
+                    nonlocal position, first
+                    if first:
+                        elapsed_ms = int((time.monotonic() - started) * 1000)
                     self.wfile.write(chunk)
+                    if first and not segment:
+                        record_playback(ticket, item, file, elapsed_ms)
+                    first = False
                     if not segment and not hls and suffix is None:
                         dialogue_tap.observe(ticket, position, chunk)
                     position += len(chunk)
 
                 if data is not None:
-                    self.wfile.write(data)
-                    if not segment:
-                        record_playback(ticket, item, file)
+                    send_chunk(data)
                 elif ranged:
-                    cancelled = threading.Event()
-                    pending = deque()
-                    pool = ThreadPoolExecutor(max_workers=3)
-                    offsets = iter(range(part_end + 1, end + 1, MEDIA_CHUNK_SIZE))
-
-                    def prefetch(begin):
-                        last = min(begin + MEDIA_CHUNK_SIZE - 1, end)
-                        body = bytearray()
-                        for block in media_range_chunks(ticket, item, file, begin, last, total, validator, cancelled):
-                            body.extend(block)
-                        return body
-
-                    try:
-                        for _ in range(2):
-                            begin = next(offsets, None)
-                            if begin is not None:
-                                pending.append(pool.submit(prefetch, begin))
-                        recorded = False
-                        for part in media_range_chunks(ticket, item, file, offset, part_end, total, validator, cancelled, reply):
-                            send_chunk(part)
-                            if not recorded:
-                                record_playback(ticket, item, file)
-                                recorded = True
-                        stack.close()
-                        begin = next(offsets, None)
-                        if begin is not None:
-                            pending.append(pool.submit(prefetch, begin))
-                        while pending:
-                            data = pending.popleft().result()
-                            begin = next(offsets, None)
-                            if begin is not None:
-                                pending.append(pool.submit(prefetch, begin))
-                            send_chunk(data)
-                            del data
-                    finally:
-                        cancelled.set()
-                        pool.shutdown(wait=False, cancel_futures=True)
+                    ranges.stream(reply, stack, send_chunk)
                 elif self.command == "GET":
-                    first = reply.read1(256 * 1024)
-                    if first:
-                        send_chunk(first)
-                        if not segment:
-                            record_playback(ticket, item, file)
-                        for part in iter(lambda: reply.read1(256 * 1024), b""):
-                            send_chunk(part)
+                    for part in iter(lambda: reply.read1(256 * 1024), b""):
+                        send_chunk(part)
                     if getattr(reply, "length", None):
                         self.close_connection = True
         except cloud.SessionExpired:
@@ -1366,14 +1562,16 @@ class Playback(BaseHTTPRequestHandler):
                 error.close()
                 self.close_connection = True
                 return
-            code, media_range = error.code, error.headers.get("Content-Range")
+            code, upstream_headers = error.code, error.headers or {}
             error.close()
-            self.send_response(416 if code == 416 else 502)
-            if code == 416 and media_range:
-                self.send_header("Content-Range", media_range)
+            self.send_response(code if code in (401, 404, 410, 416, 429) else 502)
+            if code == 416 and upstream_headers.get("Content-Range"):
+                self.send_header("Content-Range", upstream_headers["Content-Range"])
+            if code == 429 and re.fullmatch(r"[0-9]+", upstream_headers.get("Retry-After", "")):
+                self.send_header("Retry-After", upstream_headers["Retry-After"])
             self.send_header("Content-Length", "0")
             self.end_headers()
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, CancelledError):
             self.close_connection = True
         except (OSError, HTTPException, KeyError, ValueError, RuntimeError):
             if headers_sent:

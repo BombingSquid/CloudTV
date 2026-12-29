@@ -19,6 +19,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.nuvio.tv.cloud.CloudCandidate
 import com.nuvio.tv.cloud.CloudEngine
+import com.nuvio.tv.cloud.CloudPlaybackFailure
 import com.nuvio.tv.cloud.candidates
 import com.nuvio.tv.ui.navigation.Screen
 import com.nuvio.tv.ui.screens.player.PlayerEvent
@@ -56,23 +57,29 @@ class PlaybackActivity : ComponentActivity() {
     @Composable
     private fun ReopenSource() {
         var attemptNumber by remember { mutableIntStateOf(0) }
-        var failed by remember { mutableStateOf(false) }
+        var failure by remember { mutableStateOf<String?>(null) }
+        var status by remember { mutableStateOf("正在重新查找片源") }
         LaunchedEffect(attemptNumber) {
-            failed = false
+            failure = null
+            status = "正在重新查找片源"
             val result = attempt {
                 val rows = CloudEngine.candidates(target.ref.kind.api, target.ref.id, target.season.takeIf { target.episode > 0 },
                     target.episode.takeIf { it > 0 }).first { list -> list.any { it.id == intent.getStringExtra("sourceId") } }
                 val row = rows.first { it.id == intent.getStringExtra("sourceId") }
-                val url = CloudEngine.openSource(this@PlaybackActivity, row.provider, row.ticket, target.label)
+                val url = CloudEngine.openSource(this@PlaybackActivity, row.provider, row.ticket, target.label) {
+                    status = it.status
+                }
                 if (url != null) startActivity(cloudIntent(this@PlaybackActivity, target, url, row,
                     requireNotNull(intent.getStringExtra("profileId")).toInt())
                     .addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT))
                 finish()
             }
-            failed = result.isFailure
+            result.onFailure { failure = (it as? CloudPlaybackFailure)?.userMessage ?: "未找到原片源，请重试或返回换源" }
         }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (failed) Button(onClick = { attemptNumber++ }) { Text("重新获取片源") } else Text("正在重新连接网盘…")
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(failure ?: "$status…")
+            if (failure != null) Button(onClick = { attemptNumber++ }) { Text("重新获取片源") }
+            Button(onClick = { finish() }) { Text(if (failure == null) "取消" else "返回换源") }
         }
     }
 

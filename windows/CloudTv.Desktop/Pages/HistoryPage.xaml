@@ -1,0 +1,184 @@
+<Page
+    x:Class="CloudTv.Desktop.Pages.HistoryPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:CloudTv.Desktop.Models">
+
+    <Page.Resources>
+        <DataTemplate x:Key="HistoryTemplate" x:DataType="models:HistoryEntry">
+            <Border
+                Background="{StaticResource SurfaceBrush}"
+                BorderBrush="{StaticResource HairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="14"
+                Padding="12"
+                Margin="0,0,0,10">
+                <Grid ColumnSpacing="14">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Width="58" Height="82" CornerRadius="8" Background="#FF111C2E">
+                        <Image Source="{x:Bind Thumb}" Stretch="UniformToFill" />
+                    </Border>
+
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock
+                                Text="{x:Bind Media.Title}"
+                                FontSize="16"
+                                FontWeight="SemiBold"
+                                Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock
+                                Text="{x:Bind TimeLabel}"
+                                FontSize="11.5"
+                                Foreground="{StaticResource TextTertiaryBrush}"
+                                VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock
+                            Text="{x:Bind MetaLine}"
+                            FontSize="12.5"
+                            Foreground="{StaticResource TextSecondaryBrush}" />
+                        <TextBlock
+                            Text="{x:Bind SubLine}"
+                            FontSize="11.5"
+                            Foreground="{StaticResource TextTertiaryBrush}"
+                            TextTrimming="CharacterEllipsis" />
+                        <TextBlock
+                            Text="{x:Bind ProgressLabel}"
+                            FontSize="11.5"
+                            Foreground="{StaticResource AccentBrush}" />
+                        <ProgressBar
+                            Value="{x:Bind ProgressFraction}"
+                            Maximum="1"
+                            Height="4"
+                            Visibility="{x:Bind ProgressVisibility}"
+                            Foreground="{StaticResource AccentBrush}"
+                            Background="{StaticResource HairlineBrush}" />
+                    </StackPanel>
+
+                    <StackPanel
+                        Grid.Column="2"
+                        Orientation="Horizontal"
+                        Spacing="8"
+                        VerticalAlignment="Center">
+                        <Button
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            Click="Resume_Click"
+                            Tag="{x:Bind}"
+                            Padding="14,8,14,8"
+                            AutomationProperties.Name="{x:Bind Media.Title}">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Glyph="&#xE768;"
+                                    FontSize="11" />
+                                <TextBlock Text="{x:Bind ResumeLabel}" FontSize="13.5" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </Button>
+                        <Button
+                            Width="34"
+                            Height="34"
+                            Padding="0"
+                            CornerRadius="17"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Click="DeleteEntry_Click"
+                            Tag="{x:Bind}"
+                            ToolTipService.ToolTip="删除这条历史"
+                            AutomationProperties.Name="删除这条历史">
+                            <FontIcon
+                                FontFamily="Segoe MDL2 Assets"
+                                Glyph="&#xE74D;"
+                                FontSize="12"
+                                Foreground="{StaticResource TextTertiaryBrush}" />
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid Margin="30,4,30,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid>
+            <StackPanel Spacing="5">
+                <TextBlock Text="历史" Style="{StaticResource PageTitleStyle}" />
+                <TextBlock x:Name="SubtitleText" Style="{StaticResource CaptionStyle}" FontSize="13.5" />
+            </StackPanel>
+            <Button
+                x:Name="ClearButton"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Center"
+                Style="{StaticResource SecondaryButtonStyle}"
+                Click="ClearButton_Click"
+                Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon
+                        FontFamily="Segoe MDL2 Assets"
+                        Glyph="&#xE74D;"
+                        FontSize="12"
+                        Foreground="{StaticResource DangerBrush}" />
+                    <TextBlock Text="清空历史" FontSize="13.5" FontWeight="SemiBold" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <ScrollViewer
+            Grid.Row="1"
+            Margin="0,16,0,0"
+            VerticalScrollBarVisibility="Auto"
+            HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <ItemsRepeater x:Name="HistoryRepeater" ItemTemplate="{StaticResource HistoryTemplate}" />
+
+                <Border
+                    x:Name="EmptyPanel"
+                    Visibility="Collapsed"
+                    Style="{StaticResource SurfaceCardStyle}"
+                    Padding="40,32"
+                    HorizontalAlignment="Center"
+                    Margin="0,36,0,0">
+                    <StackPanel Spacing="10" HorizontalAlignment="Center">
+                        <Border
+                            Width="64"
+                            Height="64"
+                            CornerRadius="32"
+                            Background="{StaticResource AccentSoftBrush}"
+                            HorizontalAlignment="Center">
+                            <FontIcon
+                                FontFamily="Segoe MDL2 Assets"
+                                Glyph="&#xE81C;"
+                                FontSize="24"
+                                Foreground="{StaticResource AccentBrush}" />
+                        </Border>
+                        <TextBlock
+                            Text="还没有观看记录"
+                            FontSize="20"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource TextPrimaryBrush}"
+                            HorizontalAlignment="Center" />
+                        <TextBlock
+                            Text="选一部电影，挑一个片源开始播放，记录会自动保存在这里。"
+                            FontSize="13"
+                            Foreground="{StaticResource TextSecondaryBrush}"
+                            HorizontalAlignment="Center" />
+                        <Button
+                            Content="去发现好片"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            HorizontalAlignment="Center"
+                            Click="Discover_Click"
+                            Margin="0,6,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Height="24" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

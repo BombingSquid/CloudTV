@@ -10,7 +10,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from search import request
+from search import ShareUnavailable, quark_response, request
 
 BRIDGE = None
 ALI_LOCK = threading.Lock()
@@ -26,6 +26,10 @@ QUARK_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             "Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch")
 
 class SessionExpired(RuntimeError):
+    pass
+
+
+class TransferPending(RuntimeError):
     pass
 
 
@@ -222,6 +226,8 @@ def api(provider, path, body=None, extra=None):
     if result.get("code") != 0:
         if result.get("status") in (401, 403) or any(part in str(result.get("message", "")).lower() for part in ("登录", "login", "token")):
             raise SessionExpired("夸克网盘会话已失效")
+        if path.startswith("share/"):
+            quark_response(result)
         raise RuntimeError("夸克网盘暂不可用")
     return result["data"]
 
@@ -268,7 +274,7 @@ def folder(provider, parent, label, create=False, deadline=None):
                    "name": label, "parent_file_id": parent, "type": "folder"})["file_id"]
     return api(provider, "file", {"pdir_fid": parent, "file_name": label, "dir_path": "", "dir_init_lock": False})["fid"]
 
-def transfer(item, key, journal=None):
+def transfer(item, key, journal=None, check_active=lambda: None):
     provider = item["provider"]
     if not re.fullmatch("[0-9a-f]{24}", key):
         raise ValueError("Invalid version ID")
@@ -277,15 +283,20 @@ def transfer(item, key, journal=None):
         def saved():
             return next((f for f in listing(provider, destination) if not isdir(f) and
                          name(f) == item["name"] and int(f.get("size", 0)) == item["size"]), None)
+        check_active()
         task_id = journal(destination, "load") if journal else None
         prior = saved()
         if prior and not (provider == "quark" and task_id and task_id != "starting"):
             return fid(prior), destination, False
         if task_id == "starting":
-            raise RuntimeError("上一次转存仍在确认，请稍后重试")
+            raise TransferPending("上一次转存仍在确认，请稍后重试")
+        check_active()
         if provider == "aliyun":
             token = request("https://api.alipan.com/v2/share_link/get_share_token",
-                            {"share_id": item["share_id"], "share_pwd": item["password"]})["share_token"]
+                            {"share_id": item["share_id"], "share_pwd": item["password"]}).get("share_token")
+            if not token:
+                raise ShareUnavailable("无法访问分享文件")
+            check_active()
             if journal:
                 journal(destination, "starting")
             result = api(provider, "adrive/v2/file/copy", {"file_id": item["file_id"], "share_id": item["share_id"],
@@ -296,13 +307,15 @@ def transfer(item, key, journal=None):
             token = api(provider, "share/sharepage/token", {"pwd_id": item["share_id"], "passcode": item["password"]})["stoken"]
             current = None
             for page in range(1, 21):
+                check_active()
                 rows = api(provider, "share/sharepage/detail?" + urllib.parse.urlencode(
                     {"pwd_id": item["share_id"], "stoken": token, "pdir_fid": item["parent_id"], "_page": page, "_size": 200, "force": 0}))["list"]
                 current = next((f for f in rows if f["fid"] == item["file_id"]), None)
                 if current or len(rows) < 200:
                     break
             if not current:
-                raise RuntimeError("分享文件已失效")
+                raise ShareUnavailable("分享文件已失效")
+            check_active()
             if journal:
                 journal(destination, "starting")
             result = api(provider, "share/sharepage/save", {"fid_list": [item["file_id"]],
@@ -315,6 +328,7 @@ def transfer(item, key, journal=None):
             if task_id and journal:
                 journal(destination, str(task_id))
         for i in range(10) if task_id else ():
+            check_active()
             task = api(provider, "task?" + urllib.parse.urlencode({"task_id": task_id, "retry_index": i}))
             copied = task.get("save_as", {}).get("save_as_top_fids") or []
             if copied:
@@ -323,11 +337,12 @@ def transfer(item, key, journal=None):
                 break
             time.sleep(1)
         for _ in range(5):
+            check_active()
             file = saved()
             if file:
                 return fid(file), destination, False  # No provider-confirmed copy ID; do not auto-delete.
             time.sleep(1)
-        raise RuntimeError("网盘尚未完成转存")
+        raise TransferPending("网盘尚未完成转存")
 
 def playback(provider, file):
     if provider == "aliyun":

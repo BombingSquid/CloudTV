@@ -1,0 +1,474 @@
+<Page
+    x:Class="CloudTv.Desktop.Pages.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid>
+        <ScrollViewer
+            x:Name="SettingsScroll"
+            VerticalScrollBarVisibility="Auto"
+            HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="30,4,30,32" Spacing="16">
+
+                <StackPanel Spacing="5">
+                    <TextBlock Text="设置" Style="{StaticResource PageTitleStyle}" />
+                    <TextBlock
+                        Text="播放、网盘连接与关于 CloudTV for Windows 0.7。"
+                        Style="{StaticResource CaptionStyle}"
+                        FontSize="13.5" />
+                </StackPanel>
+
+                <!-- Playback settings -->
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="18,15">
+                    <StackPanel Spacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Border
+                                Width="34"
+                                Height="34"
+                                CornerRadius="10"
+                                Background="{StaticResource AccentSoftBrush}"
+                                VerticalAlignment="Center">
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Glyph="&#xE768;"
+                                    FontSize="14"
+                                    Foreground="{StaticResource AccentBrush}" />
+                            </Border>
+                            <StackPanel Spacing="1" VerticalAlignment="Center">
+                                <TextBlock
+                                    Text="播放"
+                                    FontSize="17"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock
+                                    Text="使用 mpv 作为播放内核，支持真实磁力边下边播、硬件解码与内封字幕。"
+                                    FontSize="12"
+                                    Foreground="{StaticResource TextTertiaryBrush}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Border Height="1" Background="{StaticResource HairlineBrush}" />
+
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock
+                                    Text="硬件加速解码"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock
+                                    Text="下一部片源生效；关闭后 mpv 使用 CPU 解码。"
+                                    FontSize="12"
+                                    Foreground="{StaticResource TextTertiaryBrush}" />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="HardwareSwitch"
+                                Grid.Column="1"
+                                Tag="hardware"
+                                OnContent=""
+                                OffContent=""
+                                MinWidth="0"
+                                VerticalAlignment="Center"
+                                Toggled="Setting_Toggled" />
+                        </Grid>
+
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock
+                                    Text="自动匹配字幕"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock
+                                    Text="播放时若没有中文字幕，会自动搜索 OpenSubtitles 并加载一条中文字幕。"
+                                    FontSize="12"
+                                    Foreground="{StaticResource TextTertiaryBrush}" />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="AutoAlignSwitch"
+                                Grid.Column="1"
+                                Tag="autoalign"
+                                OnContent=""
+                                OffContent=""
+                                MinWidth="0"
+                                VerticalAlignment="Center"
+                                Toggled="Setting_Toggled" />
+                        </Grid>
+
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock
+                                    Text="打开片源后自动播放"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock
+                                    Text="进入播放页后立即开始播放；关闭后先暂停等待。"
+                                    FontSize="12"
+                                    Foreground="{StaticResource TextTertiaryBrush}" />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="AutoPlaySwitch"
+                                Grid.Column="1"
+                                Tag="autoplay"
+                                OnContent=""
+                                OffContent=""
+                                MinWidth="0"
+                                VerticalAlignment="Center"
+                                Toggled="Setting_Toggled" />
+                        </Grid>
+
+                        <TextBlock
+                            x:Name="SavedText"
+                            Text="偏好会自动保存在本机。"
+                            FontSize="11.5"
+                            Foreground="{StaticResource TextTertiaryBrush}" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Search source management -->
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="18,15">
+                    <StackPanel Spacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Border
+                                Width="34"
+                                Height="34"
+                                CornerRadius="10"
+                                Background="#FF1B2C45"
+                                VerticalAlignment="Center">
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Glyph="&#xE721;"
+                                    FontSize="14"
+                                    Foreground="{StaticResource AccentBrush}" />
+                            </Border>
+                            <StackPanel Spacing="1" VerticalAlignment="Center">
+                                <TextBlock
+                                    Text="片源搜索来源"
+                                    FontSize="17"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock
+                                    Text="关闭后，详情页查源不会再请求对应索引。"
+                                    FontSize="12"
+                                    Foreground="{StaticResource TextTertiaryBrush}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Border Height="1" Background="{StaticResource HairlineBrush}" />
+
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock
+                                    Text="Torrentio"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock
+                                    Text="按 IMDb 编号查询；免费磁力，与 Knaben 结果按 info hash 合并。"
+                                    FontSize="12"
+                                    Foreground="{StaticResource TextTertiaryBrush}" />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="TorrentioSwitch"
+                                Grid.Column="1"
+                                Tag="torrentio"
+                                OnContent=""
+                                OffContent=""
+                                MinWidth="0"
+                                VerticalAlignment="Center"
+                                Toggled="Setting_Toggled" />
+                        </Grid>
+
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="2">
+                                <TextBlock
+                                    Text="Knaben"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock
+                                    Text="按片名、年份、季集查询公开索引；免费磁力。"
+                                    FontSize="12"
+                                    Foreground="{StaticResource TextTertiaryBrush}" />
+                            </StackPanel>
+                            <ToggleSwitch
+                                x:Name="KnabenSwitch"
+                                Grid.Column="1"
+                                Tag="knaben"
+                                OnContent=""
+                                OffContent=""
+                                MinWidth="0"
+                                VerticalAlignment="Center"
+                                Toggled="Setting_Toggled" />
+                        </Grid>
+
+                        <Border Height="1" Background="{StaticResource HairlineBrush}" />
+
+                        <StackPanel Spacing="2">
+                            <TextBlock
+                                Text="网盘分享搜索 · PanSou"
+                                FontSize="14"
+                                FontWeight="SemiBold"
+                                Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock
+                                Text="搜索夸克公开分享，查看文件后可转存并播放。也可在详情页粘贴分享链接。"
+                                FontSize="12"
+                                Foreground="{StaticResource TextTertiaryBrush}"
+                                TextWrapping="Wrap" />
+                        </StackPanel>
+
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock
+                                Text="夸克网盘分享"
+                                FontSize="13.5"
+                                Foreground="{StaticResource TextPrimaryBrush}"
+                                VerticalAlignment="Center" />
+                            <ToggleSwitch
+                                x:Name="QuarkShareSwitch"
+                                Grid.Column="1"
+                                Tag="quarkshare"
+                                OnContent=""
+                                OffContent=""
+                                MinWidth="0"
+                                VerticalAlignment="Center"
+                                Toggled="Setting_Toggled" />
+                        </Grid>
+
+                        <Border
+                            Background="#FF101C2E"
+                            CornerRadius="10"
+                            Padding="12,9">
+                            <TextBlock
+                                Text="关闭搜索后，仍可手动导入夸克分享链接。"
+                                FontSize="12"
+                                Foreground="{StaticResource TextTertiaryBrush}"
+                                TextWrapping="Wrap"
+                                LineHeight="19" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <!-- Cloud drive connections -->
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="18,15">
+                    <StackPanel Spacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Border
+                                Width="34"
+                                Height="34"
+                                CornerRadius="10"
+                                Background="#FF1B2C45"
+                                VerticalAlignment="Center">
+                                <FontIcon
+                                    FontFamily="Segoe MDL2 Assets"
+                                    Glyph="&#xE753;"
+                                    FontSize="15"
+                                    Foreground="{StaticResource AccentBrush}" />
+                            </Border>
+                            <StackPanel Spacing="1" VerticalAlignment="Center">
+                                <TextBlock
+                                    Text="网盘连接"
+                                    FontSize="17"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock
+                                    Text="在夸克官网扫码确认，会话仅保存在当前 Windows 账户下。"
+                                    FontSize="12"
+                                    Foreground="{StaticResource TextTertiaryBrush}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Border Height="1" Background="{StaticResource HairlineBrush}" />
+
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="34" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Border
+                                Width="32"
+                                Height="32"
+                                CornerRadius="9"
+                                Background="#FF0E9F8A"
+                                VerticalAlignment="Center">
+                                <TextBlock
+                                    Text="夸"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="White"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock
+                                    Text="夸克网盘"
+                                    FontSize="14"
+                                    FontWeight="SemiBold"
+                                    Foreground="{StaticResource TextPrimaryBrush}" />
+                                <TextBlock
+                                    Text="在应用内登录网页会话，读取分享与转存。"
+                                    FontSize="12"
+                                    Foreground="{StaticResource TextTertiaryBrush}" />
+                            </StackPanel>
+                            <StackPanel
+                                Grid.Column="2"
+                                Orientation="Horizontal"
+                                Spacing="8"
+                                VerticalAlignment="Center">
+                                <TextBlock
+                                    x:Name="QuarkSessionText"
+                                    Text="未连接"
+                                    FontSize="11.5"
+                                    Foreground="{StaticResource TextTertiaryBrush}"
+                                    VerticalAlignment="Center" />
+                                <Button
+                                    x:Name="QuarkLoginButton"
+                                    Content="扫码登录"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Padding="11,6,11,6"
+                                    FontSize="12"
+                                    Click="QuarkLogin_Click" />
+                                <Button
+                                    x:Name="QuarkLogoutButton"
+                                    Content="断开"
+                                    Visibility="Collapsed"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Padding="9,6,9,6"
+                                    FontSize="12"
+                                    Click="QuarkLogout_Click" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Border
+                            Background="{StaticResource AccentSoftBrush}"
+                            CornerRadius="10"
+                            Padding="12,9">
+                            <TextBlock
+                                Text="选择转存并播放时，文件将保存在你的夸克网盘 TVCloud 文件夹中。"
+                                FontSize="12"
+                                Foreground="{StaticResource TextSecondaryBrush}"
+                                TextWrapping="Wrap"
+                                LineHeight="19" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <!-- Appearance and language -->
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="18,15">
+                    <StackPanel Spacing="10">
+                        <TextBlock
+                            Text="外观与语言"
+                            FontSize="17"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource TextPrimaryBrush}" />
+                        <Grid>
+                            <TextBlock Text="界面语言" FontSize="13.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                            <TextBlock
+                                Text="简体中文"
+                                HorizontalAlignment="Right"
+                                FontSize="13.5"
+                                Foreground="{StaticResource TextPrimaryBrush}" />
+                        </Grid>
+                        <Grid>
+                            <TextBlock Text="主题" FontSize="13.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                            <TextBlock
+                                Text="深色"
+                                HorizontalAlignment="Right"
+                                FontSize="13.5"
+                                Foreground="{StaticResource TextPrimaryBrush}" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Cache -->
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="18,15">
+                    <StackPanel Spacing="8">
+                        <TextBlock
+                            Text="缓存与存储"
+                            FontSize="15"
+                            FontWeight="SemiBold"
+                            Foreground="{StaticResource TextPrimaryBrush}" />
+                        <TextBlock
+                            x:Name="CacheSummaryText"
+                            FontSize="12"
+                            Foreground="{StaticResource TextSecondaryBrush}"
+                            TextWrapping="Wrap" />
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Button
+                                x:Name="ClearCacheButton"
+                                Content="清理缓存"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Padding="12,6,12,6"
+                                FontSize="12.5"
+                                Click="ClearCache_Click" />
+                            <TextBlock
+                                x:Name="CacheStatusText"
+                                FontSize="12"
+                                Foreground="{StaticResource TextTertiaryBrush}"
+                                VerticalAlignment="Center" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- About -->
+                <Border Style="{StaticResource SurfaceCardStyle}" Padding="18,15">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Image
+                            Source="ms-appx:///Assets/wordmark.png"
+                            Width="150"
+                            Stretch="Uniform"
+                            VerticalAlignment="Top"
+                            Margin="0,2,0,0" />
+                        <StackPanel Grid.Column="1" Spacing="4" Margin="0,2,0,0">
+                            <TextBlock
+                                Text="CloudTV for Windows · 0.7.1"
+                                FontSize="15"
+                                FontWeight="SemiBold"
+                                Foreground="{StaticResource TextPrimaryBrush}" />
+                            <TextBlock
+                                Text="WinUI 3 · C# · .NET 10 · mpv · libtorrent · GPL-3.0"
+                                FontSize="12"
+                                Foreground="{StaticResource TextTertiaryBrush}" />
+                            <TextBlock
+                                Text="通过本机中转播放网盘文件和磁力片源。支持选择本地字幕、在线字幕和调整字幕时间。"
+                                FontSize="12"
+                                Foreground="{StaticResource TextSecondaryBrush}"
+                                TextWrapping="Wrap"
+                                LineHeight="19" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border Height="12" />
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

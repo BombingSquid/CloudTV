@@ -6,7 +6,7 @@ tvcloud_source="${TVCLOUD_PANSOU_SOURCE:-$tvcloud_root/.tvcloud-build/pansou}"
 tvcloud_app="${1:?Pass the prepared TuvoraTV checkout}"
 tvcloud_go="${TVCLOUD_GO:-go}"
 tvcloud_ndk="${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME}"
-tvcloud_revision=221665fb2c9279f22af4684ea2d8c0c331eac1cc
+tvcloud_revision="$(<"$tvcloud_root/android/pansou/REVISION")"
 
 if [[ ! -d "$tvcloud_source/.git" ]]; then
     mkdir -p -- "$tvcloud_source"

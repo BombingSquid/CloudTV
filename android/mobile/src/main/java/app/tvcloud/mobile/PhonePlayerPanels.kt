@@ -99,7 +99,12 @@ private fun PanelStep(label: String, value: String, minus: () -> Unit, plus: () 
 }
 
 @Composable
-internal fun PhonePlayerPanels(s: PlayerUiState, vm: PlayerViewModel, closeSources: () -> Unit) {
+internal fun PhonePlayerPanels(
+    s: PlayerUiState,
+    vm: PlayerViewModel,
+    pickLocalSubtitle: () -> Unit,
+    closeSources: () -> Unit,
+) {
     val send = vm::onEvent
     val dismiss = { send(PlayerEvent.OnDismissTransientOverlay) }
     when {
@@ -111,7 +116,7 @@ internal fun PhonePlayerPanels(s: PlayerUiState, vm: PlayerViewModel, closeSourc
             if (s.playerStatsHudButtonAvailable) item { PlayerOnOffRow("播放性能数据", s.playerStatsHudEnabled) { send(PlayerEvent.OnTogglePlayerStatsHud) } }
         }
         s.showAudioOverlay -> AudioSheet(s, send, dismiss)
-        s.showSubtitleOverlay -> SubtitleSheet(s, send, dismiss)
+        s.showSubtitleOverlay -> SubtitleSheet(s, send, pickLocalSubtitle, dismiss)
         s.showSubtitleStylePanel -> SubtitleStyleSheet(s, send)
         s.showSubtitleTimingDialog -> PhoneCuePicker(s, vm.playbackTimeline.value.currentPosition, send)
         s.showSpeedDialog -> PhonePlayerSheet("播放速度", dismiss) {
@@ -239,12 +244,12 @@ internal fun PhoneSubtitleDelay(s: PlayerUiState, send: (PlayerEvent) -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SubtitleSheet(s: PlayerUiState, send: (PlayerEvent) -> Unit, dismiss: () -> Unit) {
+private fun SubtitleSheet(s: PlayerUiState, send: (PlayerEvent) -> Unit, pickLocalSubtitle: () -> Unit, dismiss: () -> Unit) {
     val tracks = s.serverSubtitleTracks.ifEmpty { s.subtitleTracks }
     val selected = if (s.serverSubtitleTracks.isEmpty()) s.selectedSubtitleTrackIndex else tracks.firstOrNull { it.isSelected }?.index ?: -1
     val pending = s.pendingSubtitleChoice ?: s.loadingSidecarSubtitle
     val active = s.selectedAddonSubtitle?.takeUnless { it == pending }
-    val languages = rememberSubtitleLanguages(tracks, selected, s.addonSubtitles, active, pending,
+    val languages = rememberSubtitleLanguages(tracks, selected, s.subtitleChoices, active, pending,
         s.failedSubtitleChoice, s.editableSubtitleStyle, s.installedSubtitleAddonOrder)
     val current = languages.firstNotNullOfOrNull { it.selected }
     var browsing by rememberSaveable { mutableStateOf<String?>(null) }
@@ -259,17 +264,17 @@ private fun SubtitleSheet(s: PlayerUiState, send: (PlayerEvent) -> Unit, dismiss
         dragHandle = null, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxHeight(if (short) 1f else .8f).padding(horizontal = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                    Text("字幕", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(current?.let { "当前 · ${it.summary}" } ?: "字幕已关闭",
-                        style = MaterialTheme.typography.bodySmall, color = if (current == null) Muted else OkColor,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                Text("字幕", Modifier.weight(1f).padding(start = 4.dp),
+                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                TextButton(pickLocalSubtitle) { Text("选择本地字幕", color = MainText) }
                 if (current != null || pending != null) {
                     TextButton({ send(PlayerEvent.OnDisableSubtitles) }) { Text("关闭字幕", color = MainText) }
                 }
                 IconButton(dismiss) { Icon(Icons.Default.Close, "关闭面板") }
             }
+            Text(current?.let { "当前 · ${it.summary}" } ?: "字幕已关闭", Modifier.padding(start = 4.dp),
+                style = MaterialTheme.typography.bodySmall, color = if (current == null) Muted else OkColor,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 SubtitleAction(when {
@@ -305,7 +310,7 @@ private fun SubtitleSheet(s: PlayerUiState, send: (PlayerEvent) -> Unit, dismiss
             }
             HorizontalDivider(color = Border)
             if (language == null) {
-                PanelNote(if (s.subtitleStyle.showOnlyPreferredLanguages) "暂无首选语言字幕" else "暂无字幕，可尝试在线搜索")
+                PanelNote(if (s.subtitleStyle.showOnlyPreferredLanguages) "暂无首选语言字幕" else "暂无字幕，可选择本地字幕或在线搜索")
                 return@Column
             }
             val list = rememberLazyListState(languages.indexOf(language))
@@ -436,7 +441,9 @@ private fun EpisodeSheet(s: PlayerUiState, send: (PlayerEvent) -> Unit) {
         }
         return
     }
-    PhonePlayerSheet("选集", { send(PlayerEvent.OnDismissEpisodesPanel) }) {
+    PhonePlayerSheet("选集", { send(PlayerEvent.OnDismissEpisodesPanel) }, header = {
+        s.cloudSelectionNotice?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 6.dp), color = MainText) }
+    }) {
         if (s.episodesAvailableSeasons.isNotEmpty()) item {
             FilterStrip(s.episodesAvailableSeasons.map(::seasonLabel), s.episodesAvailableSeasons.indexOf(s.episodesSelectedSeason)) {
                 send(PlayerEvent.OnEpisodeSeasonSelected(s.episodesAvailableSeasons[it]))
@@ -492,7 +499,9 @@ private fun StreamSheet(s: PlayerUiState, vm: PlayerViewModel, episode: Boolean,
         }
         return
     }
-    PhonePlayerSheet(if (episode) "选择本集片源" else "切换片源", dismiss) {
+    PhonePlayerSheet(if (episode) "选择本集片源" else "切换片源", dismiss, header = {
+        s.cloudSelectionNotice?.let { Text(it, Modifier.padding(horizontal = 20.dp, vertical = 6.dp), color = MainText) }
+    }) {
         item { PanelRow("刷新片源", error) { send(if (episode) PlayerEvent.OnReloadEpisodeStreams else PlayerEvent.OnReloadSourceStreams) } }
         if (addons.isNotEmpty()) item {
             FilterStrip(listOf("全部") + addons, addons.indexOf(filter) + 1) { index ->

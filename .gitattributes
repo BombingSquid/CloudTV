@@ -1,0 +1,6 @@
+# Desktop builds verify these source and model files against v6.13 release digests.
+/android/overlay/assets/tvcloud-matcher/** -text
+/android/overlay/python/matcher613/** -text
+/android/overlay/python/matching.py -text
+/android/overlay/python/episodes.py -text
+/android/overlay/python/hanzi.py -text

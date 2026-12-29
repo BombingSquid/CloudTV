@@ -16,7 +16,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
-import org.json.JSONObject
 
 internal object CloudLocalSources {
     const val label = "已下载"
@@ -42,12 +41,7 @@ internal object CloudLocalSources {
                     (request.fileIndex != null || request.name == (it.behaviorHints?.filename ?: it.title))
             }
         }
-        val item = runCatching { JSONObject(request.snapshot ?: return false) }.getOrNull() ?: return false
-        val path = item.optString("path").takeIf { !item.isNull("path") && it.isNotEmpty() }
-        val identity = path ?: run {
-            if (item.isNull("share_id") || item.isNull("file_id")) return false
-            "${request.provider}:${item.getString("share_id")}:${item.getString("file_id")}"
-        }
+        val identity = request.cloudFileIdentity() ?: return false
         val hash = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
         val sourceItemId = hash.take(12).joinToString("") { "%02x".format(it) }
         return streams.any { it.sourceId == "tvcloud:${request.provider}" && it.sourceItemId == sourceItemId }

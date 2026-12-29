@@ -1,4 +1,4 @@
-"""TMDB browsing and featured lists used by Android and the web."""
+"""TMDB browsing and featured lists used by Android and desktop clients."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from functools import lru_cache

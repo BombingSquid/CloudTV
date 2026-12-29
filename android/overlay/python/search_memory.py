@@ -57,7 +57,7 @@ def save_aliases(db, work, imdb, names, source):
                (work, imdb, json.dumps(names, ensure_ascii=False), source, time.time()))
 
 
-def load(db, bridge, work, imdb, season, episode):
+def load(db, bridge, work, imdb, season, episode, providers=None):
     rows = db.execute("""SELECT rowid,provider,share_id,password_enc,parent_id,file_id,folders_json,share_note,
         tier,last_verified FROM known_shares WHERE (work_key=? OR (?<>'' AND imdb_id=? AND work_key LIKE ?))
         AND season IN (-1,?) AND episode IN (-1,?) AND last_verified>?
@@ -65,6 +65,8 @@ def load(db, bridge, work, imdb, season, episode):
         (work, imdb, imdb, work.split('/')[0] + '/%', season, episode, time.time() - TTL))
     result = {}
     for rowid, provider, sid, secret, parent, fid, path, note, tier, verified_at in rows:
+        if providers is not None and provider not in providers:
+            continue
         try:
             password = str(bridge.decryptSecret(secret)) if secret else ""
         except Exception:

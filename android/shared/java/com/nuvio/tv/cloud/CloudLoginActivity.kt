@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.TextUtils
@@ -15,10 +16,14 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -30,12 +35,15 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONTokener
 import kotlin.coroutines.resume
 
@@ -45,7 +53,10 @@ class CloudLoginActivity : ComponentActivity() {
     private var stepBadge: TextView? = null
     private lateinit var provider: String
     private var finishRequest: CompletableDeferred<Boolean>? = null
-    private var quarkModeSelected = false
+    private lateinit var webSlot: FrameLayout
+    private var webReleased = false
+    private var loginJob: Job? = null
+    private var quarkPage: QuarkLoginPage? = null
     private var aliWebReady = false
     private var aliTvSid: String? = null
     private var aliTvExpires = 0L
@@ -98,7 +109,11 @@ class CloudLoginActivity : ComponentActivity() {
         status = TextView(this).apply {
             setTextColor(0xFFF5F5F7.toInt())
             textSize = if (tv) 20f else 15f
-            text = if (managing) "已连接${label}" else loginHint
+            text = when {
+                managing -> "已连接${label}"
+                quark -> "正在打开夸克网盘登录页…"
+                else -> loginHint
+            }
         }
         stepBadge = if (!managing) TextView(this).apply {
             text = if (quark) "步骤 1 / 1 · 夸克网盘网页授权" else "步骤 1 / 2 · 网页账号登录"
@@ -125,29 +140,20 @@ class CloudLoginActivity : ComponentActivity() {
         val clear = if (managing || !quark && CloudEngine.hasAliWebSession()) styledButton("断开连接", accent = false) {} else null
         clear?.setOnClickListener { btn ->
             btn.isEnabled = false
-            lifecycleScope.launch { disconnect() }
-        }
-        web = WebView(this).apply {
-            setBackgroundColor(canvasColor)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = tv || !quark
-            // Quark sends mobile browsers to its app download page.
-            if (tv || quark) {
-                settings.userAgentString = settings.userAgentString
-                    .replace(Regex("""\(Linux; Android [^)]*\)"""), "(X11; Linux x86_64)")
-                    .replace(" Version/4.0", "")
-                    .replace(" Mobile Safari/", " Safari/")
-            }
-            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                    request.isForMainFrame && !trusted(request.url, forToken = false)
+            lifecycleScope.launch {
+                try {
+                    disconnect()
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    status.text = "暂时无法断开${label}，请稍后重试"
+                    btn.isEnabled = true
+                } catch (_: LinkageError) {
+                    status.text = "请更新系统 WebView 后再断开连接"
+                }
             }
         }
+        webSlot = FrameLayout(this)
         val narrow = !tv && resources.configuration.screenWidthDp < 600
         val gutter = dp(14)
         val headerCard = LinearLayout(this).apply {
@@ -208,18 +214,122 @@ class CloudLoginActivity : ComponentActivity() {
                 setPadding(dp(22), dp(14), dp(22), dp(16))
                 addView(headerCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
-            addView(web, webParams)
+            addView(webSlot, webParams)
         }
         setContentView(root)
         if (tv) close.requestFocus()
+        webSlot.post {
+            if (isDestroyed || isFinishing) return@post
+            try {
+                openPage(canvasColor, managing)
+            } catch (_: RuntimeException) {
+                showLoginFailure("系统网页组件无法启动")
+                return@post
+            } catch (_: LinkageError) {
+                showLoginFailure("系统网页组件不可用")
+                return@post
+            }
+            if (!managing && !webReleased) loginJob = lifecycleScope.launch {
+                repeatOnLifecycle(Lifecycle.State.STARTED) {
+                    try {
+                        if (quark) awaitQuarkLogin() else awaitAliLogin()
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        showLoginFailure("无法完成${label}授权，请重新登录")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openPage(canvasColor: Int, managing: Boolean) {
+        web = WebView(this)
+        if (quark && !managing) quarkPage = QuarkLoginPage(SystemClock.elapsedRealtime())
+        with(web) {
+            setBackgroundColor(canvasColor)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = tv || !quark
+            // Quark sends mobile browsers to its app download page.
+            if (tv || quark) {
+                settings.userAgentString = settings.userAgentString
+                    .replace(Regex("""\(Linux; Android [^)]*\)"""), "(X11; Linux x86_64)")
+                    .replace(" Version/4.0", "")
+                    .replace(" Mobile Safari/", " Safari/")
+            }
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    request.isForMainFrame && !trusted(request.url, forToken = false)
+
+                override fun onPageFinished(view: WebView, url: String) {
+                    if (!webReleased && trusted(Uri.parse(url), forToken = false)) {
+                        quarkPage?.pageFinished(SystemClock.elapsedRealtime())
+                    }
+                }
+
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                    if (quark && request.isForMainFrame) showLoginFailure("无法打开夸克网盘网页，请检查网络")
+                }
+
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                    if (quark && request.isForMainFrame) showLoginFailure("夸克网盘网页暂时不可用（HTTP ${response.statusCode}）")
+                }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    showLoginFailure("系统网页组件已停止运行")
+                    return true
+                }
+            }
+        }
+        webSlot.addView(web)
         web.loadUrl(when {
             quark -> "https://pan.quark.cn/list#/list/all"
             tv && !managing -> "https://www.alipan.com/sign/in?ad__pass__q__loginType=qrcode&back=https%3A%2F%2Fwww.alipan.com%2Fdrive"
             else -> "https://www.alipan.com/drive"
         })
-        if (!managing) lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) { awaitLogin() }
+    }
+
+    private fun releaseWeb() {
+        if (webReleased) return
+        webReleased = true
+        loginJob?.cancel()
+        if (::web.isInitialized) {
+            webSlot.removeView(web)
+            web.destroy()
         }
+    }
+
+    private fun showLoginFailure(reason: String, webViewHelp: Boolean = true) {
+        if (webReleased || isFinishing || isDestroyed) return
+        releaseWeb()
+        status.text = reason
+        val version = if (webViewHelp && Build.VERSION.SDK_INT >= 26) {
+            runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull()
+        } else null
+        // Recreate the WebView as well as the page after a renderer crash. The
+        // pending activity result stays open until the user returns or signs in.
+        val retry = styledButton("重新加载") { recreate() }
+        webSlot.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            addView(TextView(context).apply {
+                text = if (webViewHelp) {
+                    version?.let { "系统 WebView $it\n" }.orEmpty() +
+                        "请检查网络。如果仍无法显示，请更新系统 WebView 或 Chrome 后重试。"
+                } else "请重新授权，也可以返回继续浏览。"
+                gravity = Gravity.CENTER
+                textSize = if (tv) 16f else 14f
+                setTextColor(0xFFD1D1D6.toInt())
+                setPadding(dp(12), 0, dp(12), dp(16))
+            })
+            addView(retry)
+        })
+        if (tv) retry.requestFocus()
     }
 
     private fun trusted(uri: Uri, forToken: Boolean): Boolean {
@@ -230,37 +340,65 @@ class CloudLoginActivity : ComponentActivity() {
         return roots.any { host == it || host.endsWith(".$it") }
     }
 
-    private suspend fun awaitLogin() {
-        if (!quark && (aliWebReady || CloudEngine.hasAliWebSession() && withContext(Dispatchers.IO) {
+    private suspend fun awaitQuarkLogin() {
+        val page = checkNotNull(quarkPage)
+        var verificationFailures = 0
+        while (!isFinishing && !webReleased) {
+            val stage = page.observe(selectQuarkLogin(), SystemClock.elapsedRealtime())
+            // An old cookie may survive sign-out. Let the user complete the visible
+            // sign-in instead of repeatedly checking the same rejected session.
+            if ((stage != QuarkLoginPage.Stage.READY || verificationFailures == 0) && CloudEngine.hasQuarkLoginCookie()) {
+                status.text = "正在检查夸克网盘连接…"
+                val valid = withContext(Dispatchers.IO) {
+                    CloudEngine.available(provider).also {
+                        if (it) {
+                            ensureActive()
+                            CookieManager.getInstance().flush()
+                            CloudEngine.onQuarkChanged(true)
+                        }
+                    }
+                }
+                if (valid) return finishLogin()
+                if (++verificationFailures >= 2 && stage != QuarkLoginPage.Stage.READY) {
+                    return showLoginFailure("夸克授权未生效，请检查网络并重新登录", webViewHelp = false)
+                }
+                status.text = "正在确认夸克网盘授权…"
+                delay(2_000)
+                continue
+            }
+            status.text = when (stage) {
+                QuarkLoginPage.Stage.OPENING -> "正在打开夸克网盘登录页…"
+                QuarkLoginPage.Stage.RENDERING -> if (tv) "正在加载夸克登录二维码…" else "正在加载夸克登录表单…"
+                QuarkLoginPage.Stage.READY -> loginHint
+                QuarkLoginPage.Stage.PAGE_TIMEOUT -> return showLoginFailure("打开夸克网盘登录页超时")
+                QuarkLoginPage.Stage.WIDGET_TIMEOUT -> return showLoginFailure(
+                    if (tv) "网页已打开，但未显示登录二维码" else "网页已打开，但未显示登录表单"
+                )
+                QuarkLoginPage.Stage.EXPIRED -> return showLoginFailure("夸克登录授权已失效", webViewHelp = false)
+            }
+            delay(1_000)
+        }
+    }
+
+    private suspend fun awaitAliLogin() {
+        if (aliWebReady || CloudEngine.hasAliWebSession() && withContext(Dispatchers.IO) {
                 CloudEngine.available(provider)
-            })) {
+            }) {
             aliWebReady = true
             awaitAliTv()
             return
         }
-        while (!isFinishing) {
-            if (quark && !quarkModeSelected) quarkModeSelected = selectQuarkLogin()
-            val refresh = if (quark) null else aliRefresh()
-            val ready = if (quark) CloudEngine.hasQuarkLoginCookie() else refresh != null
-            if (ready) {
+        while (!isFinishing && !webReleased) {
+            val refresh = aliRefresh()
+            if (refresh != null) {
                 status.text = "正在检查${label}连接…"
                 val valid = withContext(Dispatchers.IO) {
-                    runCatching {
-                        if (refresh != null) CloudEngine.acceptAli(refresh)
-                        else CloudEngine.available(provider).also {
-                            if (it) CookieManager.getInstance().flush()
-                        }
-                    }.getOrDefault(false)
+                    runCatching { CloudEngine.acceptAli(refresh) }.getOrDefault(false)
                 }
                 if (isFinishing) return
                 if (valid) {
-                    if (quark) {
-                        CloudEngine.onQuarkChanged(true)
-                        finishLogin()
-                    } else {
-                        aliWebReady = true
-                        awaitAliTv()
-                    }
+                    aliWebReady = true
+                    awaitAliTv()
                     return
                 }
                 status.text = "暂时无法连接${label}，正在重试…"
@@ -339,25 +477,34 @@ class CloudLoginActivity : ComponentActivity() {
         finishRequest?.complete(true)
     }
 
-    private suspend fun selectQuarkLogin(): Boolean {
-        if (web.url?.let(Uri::parse)?.host != "pan.quark.cn") return false
+    private suspend fun selectQuarkLogin(): String {
+        if (web.url?.let(Uri::parse)?.host != "pan.quark.cn") return ""
         val currentMode = if (tv) ".qrcode-display" else "iframe.mobile-container"
         val switchLabel = if (tv) "扫码登录" else "手机登录"
-        // shortcut: Use Quark's page controls until the login URL supports selecting a method.
+        // The QR container is present before the canvas is drawn. Read only
+        // visibility and expiry, never the QR payload or the form contents.
         return evaluate(
             """(() => {
-                if (location.origin !== 'https://pan.quark.cn') return false;
+                if (location.origin !== 'https://pan.quark.cn') return '';
+                const panel = document.querySelector('.qrcode-container');
+                if (panel && /已失效|已过期|已取消/.test(panel.innerText)) return 'expired';
                 const current = document.querySelector('$currentMode');
                 if (current) {
-                    if (!$tv) current.scrollIntoView({block: 'nearest', inline: 'center'});
-                    return true;
+                    const widget = $tv ? current.querySelector('canvas,img,svg') : current;
+                    if (!widget || !widget.clientWidth || !widget.clientHeight ||
+                        (widget.tagName === 'IMG' && !widget.naturalWidth) ||
+                        getComputedStyle(widget).visibility !== 'visible') return '';
+                    if (!$tv && document.activeElement !== current) {
+                        current.scrollIntoView({block: 'nearest', inline: 'center'});
+                    }
+                    return 'ready';
                 }
                 const choice = Array.from(document.querySelectorAll('[class*="other-mode-item"]'))
                     .find(item => item.textContent.trim() === '$switchLabel' && item.getClientRects().length);
                 if (choice) choice.click();
-                return false;
+                return '';
             })()"""
-        ) == "true"
+        ).trim('"')
     }
 
     private suspend fun aliRefresh(): String? {
@@ -375,15 +522,19 @@ class CloudLoginActivity : ComponentActivity() {
             .getOrNull()?.takeIf { it.length in 16..4096 }
     }
 
-    private suspend fun evaluate(script: String): String = suspendCancellableCoroutine { continuation ->
-        web.evaluateJavascript(script) { continuation.resume(it) }
-    }
+    private suspend fun evaluate(script: String): String = withTimeoutOrNull(2_000) {
+        suspendCancellableCoroutine { continuation ->
+            web.evaluateJavascript(script) {
+                if (continuation.isActive) continuation.resume(it ?: "null")
+            }
+        }
+    } ?: "null"
 
     private suspend fun disconnect() {
         val cookies = CookieManager.getInstance()
         val hosts = if (quark) listOf("pan.quark.cn", "drive.quark.cn", "drive-pc.quark.cn")
                     else listOf("www.alipan.com", "www.aliyundrive.com")
-        if (!quark) evaluate(
+        if (!quark && !webReleased) evaluate(
             """if (['https://www.alipan.com','https://www.aliyundrive.com'].includes(location.origin)) localStorage.removeItem('token');"""
         )
         for (host in hosts) {
@@ -402,10 +553,7 @@ class CloudLoginActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing) finishRequest?.complete(false)
-        if (::web.isInitialized) {
-            (web.parent as? ViewGroup)?.removeView(web)
-            web.destroy()
-        }
+        releaseWeb()
         super.onDestroy()
     }
 

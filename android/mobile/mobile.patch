@@ -1,6 +1,6 @@
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -160,18 +160,18 @@
+@@ -160,13 +160,13 @@
      ndkVersion = "29.0.14206865"
  
      defaultConfig {
@@ -17,13 +17,6 @@
 -            abiFilters.add(if (providers.gradleProperty("tvcloudTestAbi").orNull == "x86") "x86" else "armeabi-v7a")
 +            abiFilters.add(providers.gradleProperty("tvcloudMobileAbi").getOrElse("arm64-v8a"))
          }
--        versionCode = providers.gradleProperty("versionCodeOverride").orNull?.toIntOrNull() ?: 7
-+        versionCode = providers.gradleProperty("versionCodeOverride").orNull?.toIntOrNull() ?: 12
--        versionName = providers.gradleProperty("versionNameOverride").orNull?.takeIf { it.isNotBlank() } ?: "0.2.5"
-+        versionName = providers.gradleProperty("versionNameOverride").orNull?.takeIf { it.isNotBlank() } ?: "0.2.5"
- 
-         buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
-         buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
 @@ -242,7 +242,7 @@
          }
          create("playstore") {
@@ -119,10 +112,27 @@
                              onBindSubtitleView = viewModel::bindExoSubtitleView,
                              onSubtitleTextMetricsChanged = { subtitleTextMetrics = it },
                              modifier = Modifier.fillMaxSize()
-@@ -1291,39 +1287,11 @@
+@@ -1293,56 +1289,11 @@
              )
          }
 
+-        if (uiState.showLoadingOverlay && uiState.error == null && !uiState.hasBlockingPlayerPanel &&
+-            !postPlayRecommendationState.isVisible &&
+-            (uiState.isTorrentStream || com.nuvio.tv.cloud.CloudEngine.isPlaybackUrl(uiState.currentStreamUrl))
+-        ) {
+-            val changeSource = remember { FocusRequester() }
+-            PlayerOverlayButton(
+-                text = "换源",
+-                onClick = { viewModel.onEvent(PlayerEvent.OnShowSourcesPanel) },
+-                primary = false,
+-                modifier = Modifier.align(Alignment.TopEnd).padding(24.dp).zIndex(2.4f).focusRequester(changeSource)
+-            )
+-            LaunchedEffect(Unit) {
+-                androidx.compose.runtime.withFrameNanos { }
+-                changeSource.requestFocus()
+-            }
+-        }
+-
 -        PauseOverlay(
 -            visible = uiState.showPauseOverlay && uiState.error == null &&
 -                !uiState.showLoadingOverlay && !postPlayRecommendationState.isVisible,
@@ -467,14 +477,14 @@
 -                )
 -            }
 -        }
-+        app.tvcloud.mobile.PhonePlayerPanels(uiState, viewModel, closeSources = {
++        app.tvcloud.mobile.PhonePlayerPanels(uiState, viewModel, pickLocalSubtitle = pickLocalSubtitle, closeSources = {
 +            if (uiState.currentStreamUrl.isNullOrBlank() && uiState.error == null) exitPlayer()
 +            else viewModel.onEvent(PlayerEvent.OnDismissSourcesPanel)
 +        })
 
          AnimatedVisibility(
              visible = uiState.showPartyPanel && uiState.error == null,
-@@ -1945,180 +1703,7 @@
+@@ -1945,181 +1703,7 @@
              }
          }
 
@@ -572,7 +582,7 @@
 -            } else {
 -                uiState.serverSubtitleTracks.firstOrNull { it.isSelected }?.index ?: -1
 -            },
--            addonSubtitles = uiState.addonSubtitles,
+-            addonSubtitles = uiState.subtitleChoices,
 -            selectedAddonSubtitle = uiState.selectedAddonSubtitle?.takeUnless {
 -                it == uiState.loadingSidecarSubtitle || it == uiState.pendingSubtitleChoice
 -            },
@@ -592,6 +602,7 @@
 -            useLibass = uiState.useLibass,
 -            isUsingMpv = uiState.internalPlayerEngine == InternalPlayerEngine.MVP_PLAYER,
 -            onInternalTrackSelected = { viewModel.onEvent(PlayerEvent.OnSelectSubtitleTrack(it)) },
+-            onPickLocalSubtitle = pickLocalSubtitle,
 -            onAddonSubtitleSelected = { viewModel.onEvent(PlayerEvent.OnSelectAddonSubtitle(it)) },
 -            onDisableSubtitles = { viewModel.onEvent(PlayerEvent.OnDisableSubtitles) },
 -            onEvent = { viewModel.onEvent(it) },
@@ -1312,19 +1323,6 @@
      }
  
      private suspend fun probeChat(party: ActiveParty) {
---- a/app/src/main/java/com/nuvio/tv/core/torrent/TorrentSettings.kt
-+++ b/app/src/main/java/com/nuvio/tv/core/torrent/TorrentSettings.kt
-@@ -71,6 +71,10 @@
-         )
-     }
- 
-+    suspend fun enableForPlayback() {
-+        context.torrentDataStore.edit { it[Keys.P2P_ENABLED] = true }
-+    }
-+
-     fun setP2pEnabled(enabled: Boolean) {
-         scope.launch {
-             context.torrentDataStore.edit { it[Keys.P2P_ENABLED] = enabled }
 --- a/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsScreen.kt
 +++ b/app/src/main/java/com/nuvio/tv/ui/screens/settings/SettingsScreen.kt
 @@ -105,7 +105,7 @@

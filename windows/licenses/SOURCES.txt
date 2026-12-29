@@ -1,0 +1,45 @@
+CloudTV for Windows (x86-64)
+Project: https://github.com/BombingSquid/CloudTV
+The original Windows implementation was contributed by Samuel5945, PR #1,
+commit 994a718. The installer is derived from that contribution. The installed
+client runs the shared desktop/cloudtv entry point. See LICENSE.
+
+Player
+  mpv revision afd386480c, built by shinchiro
+  https://github.com/mpv-player/mpv/tree/afd386480c
+  https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210
+  Archive: mpv-dev-x86_64-20261210-git-afd386480c.7z
+  SHA-256: 9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5
+  libmpv-2.dll: 0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a
+  See LICENSE-mpv.txt and LICENSE-mpv-GPL.txt.
+
+  Khronos Vulkan Loader 1.4.370.0, supplied by LunarG
+  https://github.com/KhronosGroup/Vulkan-Loader/tree/vulkan-sdk-1.4.370.0
+  https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/VulkanRT-X64-1.4.370.0-Components.zip
+  SHA-256: c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f
+  x64/vulkan-1.dll: 9498883131ff5cf0519700bdcda52713c917b2355cc277af8fade5fd2fe45969
+  See VulkanRT-License.txt. This application ships no system-wide driver.
+
+Desktop components
+  CPython 3.12: https://www.python.org/downloads/
+  Qt, Qt WebEngine, PySide6 and Shiboken 6.9.3: https://download.qt.io/archive/qt/6.9/6.9.3/
+  Qt source and notices: https://doc.qt.io/archives/qt-6.9/licensing.html
+  Qt WebEngine notices: https://doc.qt.io/archives/qt-6.9/qtwebengine-licensing.html
+  PySide6: https://code.qt.io/cgit/pyside/pyside-setup.git/tag/?h=v6.9.3
+  These libraries are loaded dynamically. See LGPL-3.txt and LICENSE.
+  python-mpv 1.0.8: https://pypi.org/project/python-mpv/1.0.8/
+  libtorrent 2.1.3: https://github.com/arvidn/libtorrent
+  NumPy 2.2.6 and its bundled OpenBLAS notices are in numpy-2.2.6/LICENSE.txt.
+  https://github.com/numpy/numpy/tree/v2.2.6
+  ONNX Runtime 1.22.1 includes LICENSE, Privacy.md and ThirdPartyNotices.txt
+  in the onnxruntime directory. https://github.com/microsoft/onnxruntime/tree/v1.22.1
+  PyInstaller 6.16.0: https://pyinstaller.org/
+  Pinned wheels: windows/requirements-win-x64.lock in the CloudTV source.
+  Package notices are in individual subdirectories.
+
+Search and UI
+  PanSou: https://github.com/fish2018/pansou
+  The pinned revision is in android/pansou/REVISION. See PanSou-MIT.txt.
+  OpenCC: https://github.com/BYVoid/OpenCC (OpenCC.txt)
+  pypinyin: https://github.com/mozillazg/python-pinyin (pypinyin-reading.txt)
+  Lucide: https://lucide.dev/ (../desktop/ui/Lucide-LICENSE.txt)

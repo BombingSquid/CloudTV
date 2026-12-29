@@ -1,0 +1,80 @@
+[
+  {
+    "id": "rated",
+    "title": "高分与经典",
+    "description": "口碑佳作与经典作品",
+    "cover": "pNjh59JSxChQktamG3LMp9ZoQzp.jpg",
+    "lists": [
+      {"id": "rated-movie", "title": "高分电影"},
+      {"id": "rated-tv", "title": "高分剧集", "types": ["tv"]},
+      {"id": "classic-movie", "title": "经典电影"},
+      {"id": "classic-tv", "title": "经典剧集", "types": ["tv"]}
+    ]
+  },
+  {
+    "id": "movies",
+    "title": "题材电影",
+    "description": "按喜欢的题材找电影",
+    "cover": "xJHokMbljvjADYdit5fK5VQsXEG.jpg",
+    "lists": [
+      {"id": "action-movie", "title": "动作冒险"},
+      {"id": "fantasy-movie", "title": "科幻奇幻"},
+      {"id": "crime-movie", "title": "悬疑犯罪"},
+      {"id": "comedy-movie", "title": "轻松喜剧"},
+      {"id": "romance-movie", "title": "爱情"},
+      {"id": "family-movie", "title": "家庭"}
+    ]
+  },
+  {
+    "id": "series",
+    "title": "题材剧集",
+    "description": "从悬疑推理到都市生活",
+    "cover": "56v2KjBlU4XaOv9rVYEQypROD7P.jpg",
+    "lists": [
+      {"id": "crime-tv", "title": "悬疑犯罪", "types": ["tv"]},
+      {"id": "fantasy-tv", "title": "科幻奇幻", "types": ["tv"]},
+      {"id": "action-tv", "title": "动作冒险", "types": ["tv"]},
+      {"id": "romance-tv", "title": "都市情感", "types": ["tv"]},
+      {"id": "history-tv", "title": "古装历史", "types": ["tv"]},
+      {"id": "comedy-tv", "title": "轻松喜剧", "types": ["tv"]}
+    ]
+  },
+  {
+    "id": "variety",
+    "title": "综艺",
+    "description": "舞台、旅行与竞技节目",
+    "cover": "x8pSFa3BXyVpkjHyn7YxmLyhjoh.jpg",
+    "lists": [
+      {"id": "popular-variety", "title": "热门综艺", "types": ["tv"]},
+      {"id": "music-variety", "title": "音乐舞台", "types": ["tv"]},
+      {"id": "comedy-variety", "title": "喜剧脱口秀", "types": ["tv"]},
+      {"id": "travel-variety", "title": "旅行生活", "types": ["tv"]},
+      {"id": "game-variety", "title": "竞技挑战", "types": ["tv"]}
+    ]
+  },
+  {
+    "id": "animation",
+    "title": "动画",
+    "description": "动画电影与各地动画剧集",
+    "cover": "6oaL4DP75yABrd5EbC4H2zq5ghc.jpg",
+    "lists": [
+      {"id": "animation-movie", "title": "动画电影"},
+      {"id": "animation-cn", "title": "国产动画剧集", "types": ["tv"]},
+      {"id": "animation-jp", "title": "日本动画剧集", "types": ["tv"]},
+      {"id": "animation-us", "title": "美国动画剧集", "types": ["tv"]},
+      {"id": "animation-other", "title": "其他地区动画剧集", "types": ["tv"]}
+    ]
+  },
+  {
+    "id": "documentary",
+    "title": "纪录片",
+    "description": "自然、人文、科学与社会",
+    "cover": "rsQDFOcMvmX93MNot0bwLaRi9hK.jpg",
+    "lists": [
+      {"id": "nature", "title": "自然地理", "types": ["movie", "tv"]},
+      {"id": "history", "title": "历史人文", "types": ["movie", "tv"]},
+      {"id": "science", "title": "科学技术", "types": ["movie", "tv"]},
+      {"id": "society", "title": "社会纪实", "types": ["movie", "tv"]}
+    ]
+  }
+]

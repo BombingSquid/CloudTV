@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.nuvio.tv.BuildConfig
+import com.nuvio.tv.cloud.CloudDriveSettingsRows
 import com.nuvio.tv.cloud.CloudEngine
 import com.nuvio.tv.cloud.CloudLoginActivity
 import com.nuvio.tv.core.build.AppFeaturePolicy
@@ -141,12 +142,13 @@ internal fun PhoneSettingsDirectory(categories: List<SettingsCategory>, mode: Pl
             }
         }
         item("connections") {
-            SettingsBlock("网盘连接") {
+            SettingsBlock("片源与网盘") {
                 listOf("aliyun" to "阿里云盘", "quark" to "夸克网盘").forEach { (id, name) ->
                     val linked = id in connected
                     DirectoryRow(name, if (linked) "已连接 · 管理授权" else "未连接 · 登录授权",
                         Icons.Outlined.CloudQueue, if (id == "aliyun") AliColor else QuarkColor) { connect(id) }
                 }
+                CloudDriveSettingsRows()
             }
         }
         val groups = listOf(

@@ -50,6 +50,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nuvio.tv.cloud.FEATURED_TITLE
+import com.nuvio.tv.cloud.DiscoveryPoster
+import com.nuvio.tv.cloud.DiscoveryPosters
+import com.nuvio.tv.cloud.GridPoster
+import com.nuvio.tv.cloud.rememberDiscoveryPosters
 import com.nuvio.tv.cloud.FeaturedCatalog
 import com.nuvio.tv.cloud.FeaturedCategory
 import com.nuvio.tv.cloud.FeaturedFeedState
@@ -86,15 +90,18 @@ internal fun HomeScreen(
     val featured = shelves.first()
     val nav = LocalPhoneNav.current
     val empty = catalog.values.none { !it.getOrNull()?.titles.isNullOrEmpty() } && progress.isEmpty()
-    var delayed by remember { mutableStateOf(false) }
-    LaunchedEffect(empty) {
-        delayed = false
+    val initialShelves = remember { shelves.take(2) }
+    val stillLoading = loading.isNotEmpty()
+    val failed = !stillLoading && initialShelves.all { catalog[it]?.isFailure == true }
+    var attempt by remember { mutableIntStateOf(0) }
+    var delayed by remember(empty, attempt) { mutableStateOf(false) }
+    LaunchedEffect(empty, attempt) {
         if (empty) {
             kotlinx.coroutines.delay(8_000)
             delayed = true
         }
     }
-    LaunchedEffect(Unit) { shelves.take(2).forEach(onLoad) }
+    LaunchedEffect(Unit) { initialShelves.forEach(onLoad) }
     val hero = catalog[featured]?.getOrNull()?.titles?.firstOrNull { it.backdrop != null }
     LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
         item("navigation") {
@@ -125,11 +132,14 @@ internal fun HomeScreen(
                 }
             }
         }
-        if (empty && delayed) item("offline") {
+        if (empty && (delayed || failed)) item("offline") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("暂时无法载入首页", color = Muted)
+                Text(if (stillLoading) "首页仍在加载，可以继续等待或重新加载" else "暂时无法载入首页", color = Muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TextButton({ shelves.take(2).forEach(onRetry) }) { Text("重试") }
+                    TextButton({
+                        attempt++
+                        initialShelves.forEach(onRetry)
+                    }) { Text(if (stillLoading) "重新加载" else "重试") }
                     Button({ nav.navigate(Screen.Downloads.route) }) { Text("查看下载") }
                 }
             }
@@ -363,7 +373,9 @@ private fun PosterTile(
     onTitle: (Title) -> Unit,
     supporting: String = listOf(title.year, imdbRatingLabel(title.rating)).filter(String::isNotBlank).joinToString(" · "),
     progress: Float? = null,
-    rank: Int? = null
+    rank: Int? = null,
+    posters: DiscoveryPosters? = null,
+    index: Int = 0
 ) {
     Column(modifier.clip(RoundedCornerShape(10.dp)).clickable { onTitle(title) }) {
         Box(
@@ -373,7 +385,19 @@ private fun PosterTile(
                 .clip(RoundedCornerShape(10.dp))
                 .border(1.dp, Border, RoundedCornerShape(10.dp))
         ) {
-            Artwork(title.poster, null, Modifier.fillMaxSize())
+            if (posters == null || title.poster.isNullOrBlank()) {
+                Artwork(title.poster, null, Modifier.fillMaxSize())
+            } else {
+                Box(Modifier.fillMaxSize().background(SurfaceInk)) {
+                    posters.visibleWidth(index)?.let { width ->
+                        val context = LocalContext.current
+                        val request = remember(context, title.poster, width) {
+                            phonePoster(title.poster, width).request(context)
+                        }
+                        DiscoveryPoster(request, null, posters.loading)
+                    }
+                }
+            }
             if (rank != null) {
                 Box(
                     Modifier
@@ -417,6 +441,8 @@ private fun PosterTile(
     }
 }
 
+private fun phonePoster(url: String, width: Int) = GridPoster(url, width, width * 3 / 2)
+
 @Composable
 private fun TitleGrid(
     titles: List<Title>,
@@ -428,6 +454,9 @@ private fun TitleGrid(
 ) {
     val grid = rememberLazyGridState()
     val currentTitles by rememberUpdatedState(titles)
+    val posters = rememberDiscoveryPosters(grid, titles.size) { index, width ->
+        titles.getOrNull(index)?.poster?.takeIf { it.isNotBlank() }?.let { phonePoster(it, width) }
+    }
     if (onVisible != null) {
         LaunchedEffect(grid) {
             val seen = mutableSetOf<TitleRef>()
@@ -461,8 +490,8 @@ private fun TitleGrid(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        itemsIndexed(titles, key = { _, title -> "${title.ref.type}/${title.ref.id}" }) { _, title ->
-            PosterTile(title, Modifier.fillMaxWidth(), onTitle)
+        itemsIndexed(titles, key = { _, title -> "${title.ref.type}/${title.ref.id}" }) { index, title ->
+            PosterTile(title, Modifier.fillMaxWidth(), onTitle, posters = posters, index = index)
         }
         if (more != null) item(span = { GridItemSpan(maxLineSpan) }) { more() }
     }

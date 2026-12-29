@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x2=".8" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#324b72"/>
+      <stop offset=".52" stop-color="#172841"/>
+      <stop offset="1" stop-color="#0b1425"/>
+    </linearGradient>
+    <linearGradient id="cloud" x2=".35" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".55" stop-color="#eaf5ff"/>
+      <stop offset="1" stop-color="#9dd2fa"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="29" fill="url(#tile)" stroke="#7795ba" stroke-opacity=".48" stroke-width="2"/>
+  <path fill="url(#cloud)" fill-rule="evenodd" d="M40 92C27 92 18 83 18 71C18 60 26 51 37 50C40 36 51 28 65 28C81 28 93 39 95 54C104 56 110 63 110 73C110 84 102 92 90 92ZM56 51Q56 47 60 49L80 61Q84 64 80 67L60 79Q56 81 56 77Z"/>
+</svg>

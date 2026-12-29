@@ -1,0 +1,4 @@
+PanSou for CloudTV
+Upstream https://github.com/fish2018/pansou (MIT, see LICENSE-pansou.txt)
+The pinned revision, patches and CLI source are maintained in desktop/pansou.
+Built from source using desktop/pansou/build.py, for Quark share search.

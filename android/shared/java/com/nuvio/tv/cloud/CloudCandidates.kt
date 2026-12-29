@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -86,26 +87,39 @@ internal suspend fun CloudEngine.preloadIndex(type: String, id: String, metadata
 
 internal fun CloudEngine.candidates(
     type: String, id: String, season: Int? = null, episode: Int? = null,
+    selection: CloudDriveSelection = CloudDrivePreferences.selection.value,
     onCompletion: (Set<String>) -> Unit = {}
 ): Flow<List<CloudCandidate>> = channelFlow {
     val revision = generation()
+    val preferences = selection.forSearch(false)
+    if (CloudDrivePreferences.selection.value != preferences) return@channelFlow
+    fun current() = generation() == revision && CloudDrivePreferences.selection.value == preferences
     val observer = CloudCandidateObserver({ rows ->
-        if (generation() == revision) trySend(rows)
-    }, { completed -> if (generation() == revision) onCompletion(completed) })
+        if (current()) trySend(rows)
+    }, { completed -> if (current()) onCompletion(completed) })
+    val settingsWatch = launch {
+        CloudDrivePreferences.selection.first { it != preferences }
+        close(kotlinx.coroutines.CancellationException("Drive selection changed"))
+    }
     launch(Dispatchers.IO) {
         try {
-            val result = module.callAttr("streams", "all", type, id, season ?: -1, episode ?: -1, revision, observer, null, 25).toString()
-            check(generation() == revision)
+            check(current())
+            val result = module.callAttr("streams", "all", type, id, season ?: -1, episode ?: -1,
+                revision, observer, null, 25, selection.onlyKey).toString()
+            check(current())
             send(result)
             close()
         } catch (error: Exception) {
             close(error)
         }
     }
-    awaitClose { observer.cancel() }
+    awaitClose {
+        settingsWatch.cancel()
+        observer.cancel()
+    }
 }.buffer(Channel.CONFLATED).distinctUntilChanged().map { payload ->
     val rows = JSONArray(payload)
-    List(rows.length()) { index ->
+    val candidates = List(rows.length()) { index ->
         val row = rows.getJSONObject(index)
         CloudCandidate(
             row.getString("ticket"), row.getString("provider"), row.getString("name"),
@@ -113,4 +127,5 @@ internal fun CloudEngine.candidates(
             row.getBoolean("owned"), row.getString("id"), row.getBoolean("wasLastWatched")
         )
     }
+    selection.prioritize(candidates) { it.provider }
 }

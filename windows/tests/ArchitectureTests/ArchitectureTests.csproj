@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>$(NoWarn);CA2022</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    The transport guard classes live in the WinUI project. They only depend on
+    the BCL plus App.Log, so the test project compiles the same source files
+    (instead of referencing the WinUI executable) and runs without a window.
+  -->
+  <ItemGroup>
+    <Compile Include="..\..\CloudTv.Desktop\Services\HttpRangeStream.cs" Link="App\HttpRangeStream.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\RangeHttpServer.cs" Link="App\RangeHttpServer.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\ChildProcessJob.cs" Link="App\ChildProcessJob.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\SingleInstanceGuard.cs" Link="App\SingleInstanceGuard.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\LocalStore.cs" Link="App\LocalStore.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\CloudCredentialStore.cs" Link="App\CloudCredentialStore.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\Dpapi.cs" Link="App\Dpapi.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Models\AppState.cs" Link="App\AppState.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\QuarkHosts.cs" Link="App\QuarkHosts.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\CloudMediaLink.cs" Link="App\CloudMediaLink.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Models\CloudShare.cs" Link="App\CloudShare.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Models\CloudShareFile.cs" Link="App\CloudShareFile.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\SubtitleAlignmentService.cs" Link="App\SubtitleAlignmentService.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\MpvRuntime.cs" Link="App\MpvRuntime.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\QuarkAccountService.cs" Link="App\QuarkAccountService.cs" />
+    <Compile Include="..\..\CloudTv.Desktop\Services\CloudShareService.cs" Link="App\CloudShareService.cs" />
+  </ItemGroup>
+
+</Project>

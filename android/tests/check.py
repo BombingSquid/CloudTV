@@ -14,7 +14,7 @@ from threading import Barrier, Event, Thread
 import time
 from urllib.parse import urljoin, urlsplit
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, urlopen
 
@@ -636,6 +636,9 @@ class BridgeChecks(unittest.TestCase):
             finally:
                 release.set()
             final = json.loads(task.result(timeout=2))
+            # The final preview schedules a SQLite history write. Drain that
+            # work before removing this temporary database.
+            engine.RECORD_POOL.submit(lambda: None).result(timeout=3)
             self.assertEqual(len(final), 5)
             self.assertEqual(final[0]["name"], best["name"])
             old = {row["name"]: row["ticket"] for row in snapshots[0][1]}
@@ -687,6 +690,54 @@ class BridgeChecks(unittest.TestCase):
             self.assertEqual({row["provider"] for row in rows}, {"quark", "aliyun"})
             self.assertEqual(lookup.call_args.kwargs["providers"], ["aliyun"])
 
+    def test_single_drive_limits_requests_history_previews_and_cache_without_deleting_other_drive(self):
+        name = "Example.Film.2024.2160p.REMUX.mkv"
+        rows = [{"name": name, "provider": p, "share_id": p, "file_id": name,
+                 **search.technical({"name": name, "size": 10_000_000})} for p in ("aliyun", "quark")]
+        with tempfile.TemporaryDirectory() as state, patch.object(engine, "VERSIONS", {}), \
+             patch.object(engine, "metadata", return_value={"name": "Example Film", "releaseInfo": "2024"}), \
+             patch.object(engine, "access_for_search", return_value="") as ali_access, \
+             patch.object(engine, "owned_after_access", return_value=[]) as owned, \
+             patch.object(engine.RECORD_POOL, "submit"), \
+             patch.object(search, "search", return_value={"files": rows, "complete": True}) as query:
+            engine.init(state, None)
+            with engine.database() as db:
+                db.execute("INSERT INTO choices VALUES (?,?,?)",
+                           ("movie/tt9/-1/-1", matching.identifier(rows[0]), time.time()))
+                engine.memory.record(db, None, "movie/tt9", "tt9", -1, -1, rows, played=True)
+            args = ("all", "movie", "tt9", -1, -1, 0)
+            first = json.loads(engine.streams(*args, only_provider="aliyun"))
+            self.assertEqual([(r["provider"], r["wasLastWatched"]) for r in first], [("aliyun", True)])
+            self.assertEqual(query.call_args.kwargs["providers"], ("aliyun",))
+            ali_access.reset_mock()
+            owned.reset_mock()
+            published, completed = [], []
+
+            class Observer:
+                def isCancelled(self):
+                    return False
+
+                def publish(self, payload):
+                    published.extend(json.loads(payload))
+
+                def publishCompletion(self, providers):
+                    completed.extend(json.loads(providers))
+
+            single = json.loads(engine.streams(*args, observer=Observer(), only_provider="quark"))
+            self.assertEqual(query.call_args.kwargs["providers"], ("quark",))
+            self.assertEqual(set(query.call_args.kwargs["known"]), {("quark", "quark", "")})
+            self.assertEqual([(r["provider"], r["wasLastWatched"]) for r in single], [("quark", False)])
+            self.assertEqual({r["provider"] for r in published}, {"quark"})
+            self.assertEqual(set(completed), {"quark"})
+            ali_access.assert_not_called()
+            owned.assert_not_called()
+            restored = json.loads(engine.streams(*args))
+            self.assertEqual({r["provider"] for r in restored}, {"aliyun", "quark"})
+            self.assertEqual([r["provider"] for r in restored if r["wasLastWatched"]], ["aliyun"])
+            self.assertEqual(query.call_count, 2)
+            with self.assertRaises(ValueError):
+                engine.streams(*args, only_provider="unknown")
+
     def test_flat_personal_films_and_episodes_keep_their_own_subtitles(self):
         folder = [{"type": "folder", "file_id": "films", "name": "影视"}]
         files = [{"file_id": name, "name": name, "size": 1000 if name.endswith("srt") else 7_000_000}
@@ -698,6 +749,23 @@ class BridgeChecks(unittest.TestCase):
                 rows = engine.owned([title], year, season, time.monotonic() + 5)
                 self.assertEqual([r["name"] for r in rows], [filename + ".mkv"])
                 self.assertEqual([r["name"] for r in rows[0]["subtitles"]], [filename + ".zh.srt"])
+
+    def test_startup_cleanup_skips_hidden_drive_until_preferences_are_restored(self):
+        with tempfile.TemporaryDirectory() as state:
+            engine.init(state, None)
+            with engine.database() as db:
+                db.executemany("INSERT INTO transfers VALUES (?,?,?,?,?,?,?)",
+                               [(str(i), "aliyun", str(i), "folder", "movie", 6_000_000, i) for i in range(15)] +
+                               [("selected", "quark", "selected", "folder", "movie", 6_000_000, 20)])
+            with patch.object(search, "ENGINE") as bridge, patch.object(cloud, "remove_copy", return_value=True) as remote:
+                bridge.onlyDrive.return_value = "quark"
+                engine.cleanup()
+                remote.assert_called_once_with("quark", "selected", "folder", "selected", "movie", 6_000_000)
+                bridge.onlyDrive.return_value = None
+                remote.reset_mock()
+                engine.cleanup()
+                self.assertEqual(remote.call_count, 15)
+                self.assertTrue(all(call.args[0] == "aliyun" for call in remote.call_args_list))
 
     def test_failed_cleanup_batch_leaves_room_for_other_due_copies(self):
         with tempfile.TemporaryDirectory() as state:
@@ -830,7 +898,7 @@ class BridgeChecks(unittest.TestCase):
         self.assertIn("外挂字幕 1 条", tickets[0]["label"])
         ticket = tickets[0]["ticket"]
         with tempfile.TemporaryDirectory() as state, patch.object(engine, "start_cleanup"), \
-             patch.object(cloud, "transfer", side_effect=lambda item, key, journal: (item["file_id"], "dest", True)) as copy, \
+             patch.object(cloud, "transfer", side_effect=lambda item, key, journal, check_active: (item["file_id"], "dest", True)) as copy, \
              patch.object(cloud, "playback", return_value=("https://media.quark.cn/file", {})), \
              patch.object(engine, "open_media", return_value=io.BytesIO(data)):
             engine.init(state, None)
@@ -1624,7 +1692,7 @@ class BridgeChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state:
             engine.init(state, None)
             engine.TICKETS[ticket] = (time.monotonic(), item)
-            def interrupt(_item, key, journal):
+            def interrupt(_item, key, journal, check_active):
                 self.assertIsNone(journal("destination", "load"))
                 journal("destination", "starting")
                 journal("destination", "task-from-provider")
@@ -1638,6 +1706,97 @@ class BridgeChecks(unittest.TestCase):
             with engine.database() as db:
                 self.assertEqual(db.execute("SELECT task FROM pending").fetchone(), ("task-from-provider",))
                 self.assertEqual(db.execute("SELECT count(*) FROM transfers").fetchone(), (0,))
+
+    def test_playback_status_does_not_leak_provider_errors_or_prompt_for_network_failures(self):
+        ticket = secrets.token_urlsafe(24)
+        item = {"provider": "aliyun", "path": "aliyun:file", "file_id": "file"}
+        observer = Mock()
+        observer.active.return_value = True
+        private = "https://media.alipan.com/private?signature=redacted"
+        with patch.dict(engine.TICKETS, {ticket: (time.monotonic(), item)}), \
+             patch.object(engine, "ACTIVE", {}), patch.object(engine, "LINKS", {}), \
+             patch.object(engine, "SERVER") as server, patch.object(engine, "start_cleanup"), \
+             patch.object(cloud, "playback") as playback:
+            self.assertEqual(engine.open_playback("expired-ticket", observer), "source")
+            observer.stage.assert_not_called()
+            server.server_port = 1234
+            for error, status in [(cloud.SessionExpired(private), "auth"), (TimeoutError(private), "network"),
+                                  (HTTPError(private, 429, private, {}, io.BytesIO()), "limited"),
+                                  (HTTPError(private, 410, private, {}, io.BytesIO()), "source"),
+                                  (RuntimeError(private), "link")]:
+                playback.side_effect = error
+                self.assertEqual(engine.open_playback(ticket, observer), status)
+                observer.stage.assert_called_once_with("link")
+                observer.stage.reset_mock()
+            playback.side_effect = None
+            playback.return_value = (private, {})
+            self.assertEqual(engine.open_playback(ticket, observer), f"http://127.0.0.1:1234/tvcloud/{ticket}/stream")
+            observer.stage.assert_called_once_with("link")
+
+    def test_playback_transfer_cancel_resumes_provider_task_without_a_second_copy(self):
+        ticket = secrets.token_urlsafe(24)
+        item = {"provider": "quark", "name": "movie.mp4", "size": 6000000, "password": "",
+                "share_id": "share", "parent_id": "root", "file_id": "file"}
+        observer = Mock()
+        observer.active.return_value = True
+
+        def save(provider, path, body=None):
+            if path == "share/sharepage/token":
+                return {"stoken": "token"}
+            if path.startswith("share/sharepage/detail?"):
+                return {"list": [{"fid": "file", "share_fid_token": "key"}]}
+            self.assertEqual(path, "share/sharepage/save")
+            observer.active.return_value = False
+            return {"task_id": "accepted"}
+
+        with tempfile.TemporaryDirectory() as state, patch.dict(engine.TICKETS, {ticket: (time.monotonic(), item)}), \
+             patch.object(engine, "ACTIVE", {}), patch.object(engine, "LINKS", {}), \
+             patch.object(engine, "SERVER") as server, patch.object(engine, "start_cleanup"), \
+             patch.object(cloud, "folder", return_value="dest"), patch.object(cloud, "listing", return_value=[]), \
+             patch.object(cloud, "api", side_effect=save) as api, \
+             patch.object(cloud, "playback", return_value=("https://media.quark.cn/video", {})) as playback:
+            engine.init(state, None)
+            server.server_port = 1234
+            self.assertEqual(engine.open_playback(ticket, observer), "cancelled")
+            playback.assert_not_called()
+            observer.stage.assert_called_once_with("transfer")
+            with engine.database() as db:
+                self.assertEqual(db.execute("SELECT task FROM pending").fetchone(), ("accepted",))
+            observer.active.return_value = True
+            observer.stage.reset_mock()
+            api.reset_mock()
+            api.side_effect = None
+            api.return_value = {"save_as": {"save_as_top_fids": ["copy"]}}
+            self.assertEqual(engine.open_playback(ticket, observer), f"http://127.0.0.1:1234/tvcloud/{ticket}/stream")
+            api.assert_called_once_with("quark", "task?task_id=accepted&retry_index=0")
+            self.assertEqual(observer.stage.call_args_list, [call("transfer"), call("link")])
+            playback.assert_called_once_with("quark", "copy")
+
+    def test_playback_distinguishes_missing_shares_and_pending_transfers(self):
+        ticket = secrets.token_urlsafe(24)
+        item = {"provider": "quark", "name": "movie.mp4", "size": 6000000, "password": "",
+                "share_id": "share", "parent_id": "root", "file_id": "file"}
+        with tempfile.TemporaryDirectory() as state, patch.dict(engine.TICKETS, {ticket: (time.monotonic(), item)}), \
+             patch.object(cloud, "folder", return_value="dest"), patch.object(cloud, "listing", return_value=[]), \
+             patch.object(cloud, "api", side_effect=[{"stoken": "token"}, {"list": []}, RuntimeError("quota")]), \
+             patch.object(cloud, "playback") as playback:
+            engine.init(state, None)
+            self.assertEqual(engine.open_playback(ticket, Mock()), "source")
+            self.assertEqual(engine.open_playback(ticket, Mock()), "transfer")
+            with engine.database() as db:
+                db.execute("INSERT INTO pending VALUES (?,?,?,?,?)",
+                           ("quark", "dest", matching.identifier(item), "starting", time.time()))
+            self.assertEqual(engine.open_playback(ticket, Mock()), "pending")
+            playback.assert_not_called()
+
+    def test_quark_deleted_share_does_not_require_account_reauthorization(self):
+        with patch.object(cloud, "BRIDGE") as bridge, patch.object(cloud, "authenticated", side_effect=[
+            {"code": 410, "message": "分享已取消"}, {"code": 401, "message": "请先登录"}]):
+            bridge.quarkCookie.return_value = "fixture"
+            with self.assertRaises(search.ShareUnavailable):
+                cloud.api("quark", "share/sharepage/token")
+            with self.assertRaises(cloud.SessionExpired):
+                cloud.api("quark", "share/sharepage/token")
 
     def test_slow_playback_setup_allows_search_to_return_and_only_expiry_requests_login(self):
         ticket = secrets.token_urlsafe(24)
@@ -2100,6 +2259,13 @@ class BridgeChecks(unittest.TestCase):
 
     def test_partial_chunks_reach_player_while_playback_history_is_waiting(self):
         release_media, release_db, writing = Event(), Event(), Event()
+        reports = []
+
+        class Bridge:
+            searchRequest = None
+
+            def playbackStats(self, report):
+                reports.append(report)
 
         class Reply(io.BytesIO):
             status = 206
@@ -2127,7 +2293,7 @@ class BridgeChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state, patch.object(engine, "RECORDED", set()), \
              patch.object(engine, "start_cleanup"), patch.object(engine, "open_media", side_effect=lambda *_: Reply(b"abc")), \
              patch.object(cloud, "playback", return_value=("https://media.alipan.com/video", {})):
-            engine.init(state, None)
+            engine.init(state, Bridge())
             engine.TICKETS[ticket] = (time.monotonic(), item)
             url = engine.mint(ticket)
             try:
@@ -2141,6 +2307,8 @@ class BridgeChecks(unittest.TestCase):
                         with urlopen(url, timeout=1) as response:
                             self.assertEqual(response.read(), b"abc")
                         self.assertEqual(writes.call_count, 1)
+                        self.assertEqual(len(reports), 1)
+                        self.assertRegex(reports[0], r"^stage=first_byte elapsedMs=\d+$")
                     finally:
                         release_media.set()
                         release_db.set()
@@ -2297,6 +2465,87 @@ class MediaRangeChecks(unittest.TestCase):
                 self.assertCountEqual([row[0] for row in self.requests], ranges)
                 self.assertTrue(all(row[1] == '\"same-file\"' for row in self.requests[1:]))
 
+    def test_first_part_gets_exclusive_bandwidth_on_open_and_seek(self):
+        for offset in (0, 5):
+            release = Event()
+
+            class First(self.Reply):
+                def read1(self, size):
+                    if self.tell() and not release.wait(2):
+                        raise TimeoutError("fixture not released")
+                    return super().read1(1)
+
+            def upstream(headers):
+                reply = self.reply(headers)
+                if headers["Range"] == f"bytes={offset}-{offset + 7}":
+                    return First(reply.getvalue(), reply.status, reply.headers)
+                return reply
+
+            with self.subTest(offset=offset), self.proxy(upstream) as url:
+                request = Request(url, headers={"Range": f"bytes={offset}-"} if offset else {})
+                with urlopen(request, timeout=3) as response:
+                    try:
+                        self.assertEqual(response.read(1), self.payload[offset:offset + 1])
+                        self.assertEqual(self.requests, [(f"bytes={offset}-{offset + 7}", None)])
+                    finally:
+                        release.set()
+                    self.assertEqual(response.read(), self.payload[offset + 1:])
+
+    def test_range_window_measures_aggregate_gain_and_player_backpressure(self):
+        window, mib = engine.MediaRangeWindow(), 1024**2
+        self.assertEqual(window.lanes, 1)
+        self.assertEqual(window.part_size(None), mib)
+        window.observe(2 * mib, 1, 0, 1)
+        self.assertEqual(window.lanes, 2)
+        self.assertEqual(window.part_size(20 * mib), mib // 2)
+        window.observe(4 * mib, 2, 0, 3)  # Same aggregate rate
+        self.assertEqual(window.lanes, 1)
+        self.assertEqual(window.part_size(20 * mib), 4 * mib)
+        window.observe(2 * mib, 1, 0, 4)
+        self.assertEqual(window.lanes, 1)
+        window.observe(2 * mib, 1, 0, 24)  # Permit another probe later
+        self.assertEqual(window.lanes, 2)
+        self.assertEqual(window.part_size(20 * mib), mib // 2)
+        window.observe(4 * mib, 1, 0, 25)
+        self.assertEqual(window.lanes, 3)
+        self.assertEqual(window.part_size(20 * mib), 2 * mib)
+        self.assertEqual(window.part_size(4 * mib), (4 * mib + 2) // 3)
+        window.observe(6 * mib, 1, 0, 26)
+        self.assertEqual(window.lanes, 3)
+        window.observe(6 * mib, 1.5, 0, 27.5)
+        self.assertEqual(window.lanes, 2)
+        window.observe(4 * mib, 1, 0.4, 28.5)
+        self.assertEqual(window.lanes, 1)
+        window.observe(2 * mib, 0.06, 0, 50)
+        self.assertEqual(window.lanes, 1)
+        window.observe(4 * mib, 1, 0, 51)
+        self.assertEqual(window.lanes, 2)
+        self.assertEqual(window.part_size(20 * mib), mib // 2)
+
+    def test_truncated_hls_manifest_is_not_published(self):
+        for status, headers in ((206, {"Content-Range": "bytes 0-7/100"}), (200, {"Content-Length": "100"})):
+            def partial(_):
+                return self.Reply(b"#EXTM3U\n", status, {**headers, "Content-Type": "application/vnd.apple.mpegurl"})
+
+            with self.subTest(status=status), self.proxy(partial) as url:
+                with self.assertRaises(HTTPError) as failure:
+                    with urlopen(url, timeout=2) as response:
+                        response.read()
+                self.assertEqual(failure.exception.code, 502)
+                failure.exception.close()
+
+    def test_rate_limit_reaches_player_without_retrying_the_cdn(self):
+        def limited(_):
+            raise HTTPError("", 429, "busy", {"Retry-After": "30"}, None)
+
+        with self.proxy(limited) as url:
+            with self.assertRaises(HTTPError) as failure:
+                urlopen(url, timeout=2)
+            with failure.exception as response:
+                self.assertEqual(response.code, 429)
+                self.assertEqual(response.headers["Retry-After"], "30")
+            self.assertEqual(len(self.requests), 1)
+
     def test_prefetch_is_parallel_but_output_stays_in_file_order(self):
         later_started = Event()
 
@@ -2314,51 +2563,46 @@ class MediaRangeChecks(unittest.TestCase):
             self.assertTrue(later_started.is_set())
 
     def test_disconnect_stops_prefetch_before_reading_the_rest(self):
-        started, release = Barrier(3), Event()
-        closed = [Event(), Event()]
-        reads = [0, 0]
-        class SlowReply(self.Reply):
-            def __init__(self, reply, index):
-                super().__init__(reply.getvalue(), reply.status, reply.headers)
-                self.index = index
+        started, release, closed = Event(), Event(), Event()
+        reads = []
 
+        class SlowReply(self.Reply):
             def read1(self, count):
-                if reads[self.index] == 0:
-                    started.wait(timeout=2)
-                if not release.wait(2):
+                started.set()
+                if not release.wait(3):
                     raise TimeoutError("fixture was not released")
-                reads[self.index] += 1
+                reads.append(count)
                 return super().read1(1)
 
             def close(self):
                 super().close()
-                closed[self.index].set()
+                closed.set()
 
         def upstream(headers):
             reply = self.reply(headers)
-            if headers["Range"] in ("bytes=8-15", "bytes=16-23"):
-                return SlowReply(reply, 0 if headers["Range"] == "bytes=8-15" else 1)
+            if headers["Range"] == "bytes=16-23":
+                return SlowReply(reply.getvalue(), reply.status, reply.headers)
             return reply
 
-        class Disconnected:
-            def write(self, data):
-                started.wait(timeout=2)
-                raise BrokenPipeError()
-
-        with self.proxy(upstream):
-            handler = engine.Playback.__new__(engine.Playback)
-            handler.command, handler.headers, handler.wfile = "GET", {}, Disconnected()
-            handler.send_response = lambda *_: None
-            handler.send_header = lambda *_: None
-            handler.end_headers = lambda: None
+        with self.proxy(upstream) as url:
             try:
-                handler.serve_media("range-test", engine.TICKETS["range-test"][1], "file", None)
-                self.assertTrue(handler.close_connection)
+                with urlopen(url, timeout=2) as response:
+                    self.assertEqual(response.read(16), self.payload[:16])
+                    self.assertTrue(started.wait(1))
+                # No more data arrives for the previous reader to write. A
+                # new seek on the same ticket must work without waiting for it.
+                with urlopen(Request(url, headers={"Range": "bytes=24-25"}), timeout=1) as response:
+                    self.assertEqual(response.read(), self.payload[24:])
+                deadline = time.monotonic() + 1
+                while engine.READERS and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertFalse(engine.READERS)
             finally:
                 release.set()
-                self.assertTrue(all(event.wait(2) for event in closed))
-            self.assertEqual(reads, [1, 1])
-            self.assertEqual(len(self.requests), 3)
+                self.assertTrue(closed.wait(1))
+            self.assertEqual(reads, [8])
+            self.assertCountEqual([row[0] for row in self.requests],
+                                  ["bytes=0-7", "bytes=8-15", "bytes=16-23", "bytes=24-25"])
 
     def test_download_link_can_refresh_between_parts(self):
         rejected = Event()
@@ -2376,8 +2620,62 @@ class MediaRangeChecks(unittest.TestCase):
             refresh.assert_called_once()
             self.assertEqual(sum(value == "bytes=8-15" for value, _ in self.requests), 2)
 
+    def test_rejected_links_are_not_reused_or_retried_unchanged(self):
+        for code, status in ((401, 401), (403, 502), (404, 404), (410, 410)):
+            def unavailable(headers):
+                raise HTTPError("", code, "not available", {}, None)
+
+            with self.subTest(code=code), self.proxy(unavailable) as url, \
+                 patch.object(cloud, "playback", return_value=("https://media.quark.cn/video", {})) as refresh:
+                with self.assertRaises(HTTPError) as failure:
+                    urlopen(url, timeout=2)
+                self.assertEqual(failure.exception.code, status)
+                failure.exception.close()
+                self.assertEqual(len(self.requests), 1)
+                self.assertEqual(refresh.call_count, int(code in (401, 403)))
+                self.assertNotIn("range-test", engine.LINKS)
+
+    def test_short_seek_retries_open_and_resumes_only_missing_bytes(self):
+        def upstream(headers):
+            if len(self.requests) == 1:
+                raise HTTPError("", 503, "transient", {}, None)
+            reply = self.reply(headers)
+            if len(self.requests) == 2:
+                return self.Reply(reply.getvalue()[:2], reply.status, reply.headers)
+            return reply
+
+        with self.proxy(upstream) as url:
+            with urlopen(Request(url, headers={"Range": "bytes=7-11"}), timeout=2) as response:
+                self.assertEqual(response.read(), self.payload[7:12])
+            self.assertEqual(self.requests, [("bytes=7-11", None), ("bytes=7-11", None),
+                                             ("bytes=9-11", '"same-file"')])
+
+    def test_open_and_body_share_retry_budget_and_respect_backoff(self):
+        def broken(headers):
+            if len(self.requests) < 3:
+                raise TimeoutError()
+            reply = self.reply(headers)
+            return self.Reply(reply.getvalue()[:2], reply.status, reply.headers)
+
+        with self.proxy(broken) as url:
+            with urlopen(url, timeout=2) as response, self.assertRaises(IncompleteRead) as error:
+                response.read()
+            self.assertEqual(error.exception.partial, self.payload[:2])
+            self.assertEqual(len(self.requests), 3)
+
+        def busy(headers):
+            raise HTTPError("", 503, "busy", {"Retry-After": "30"}, None)
+
+        with self.proxy(busy) as url:
+            with self.assertRaises(HTTPError) as failure:
+                urlopen(url, timeout=2)
+            self.assertEqual(failure.exception.code, 502)
+            failure.exception.close()
+            self.assertEqual(len(self.requests), 1)
+
     def test_partial_disconnect_resumes_missing_bytes_in_first_and_prefetched_parts(self):
-        for broken_range in ("bytes=0-7", "bytes=8-15"):
+        for broken_range, resumed in (("bytes=0-7", "bytes=3-7"), ("bytes=8-15", "bytes=11-15"),
+                                      ("bytes=16-23", "bytes=19-23")):
             failed = Event()
 
             def upstream(headers):
@@ -2390,7 +2688,6 @@ class MediaRangeChecks(unittest.TestCase):
             with self.subTest(broken_range=broken_range), self.proxy(upstream) as url:
                 with urlopen(url, timeout=3) as response:
                     self.assertEqual(response.read(), self.payload)
-                resumed = "bytes=3-7" if broken_range == "bytes=0-7" else "bytes=11-15"
                 self.assertIn((resumed, '"same-file"'), self.requests)
 
     def test_transient_upstream_failure_retries_but_corrupt_resume_is_rejected(self):
@@ -2418,7 +2715,9 @@ class MediaRangeChecks(unittest.TestCase):
                     else:
                         with self.assertRaises(IncompleteRead) as error:
                             response.read()
-                        self.assertEqual(error.exception.partial, self.payload[:8])
+                        # The foreground part now streams immediately. Its
+                        # three already-validated bytes are the last playable ones.
+                        self.assertEqual(error.exception.partial, self.payload[:11])
 
     def test_bad_followup_closes_stream_without_appending_error_page(self):
         for failure in ("offset", "length", "truncated", "changed", "ignored", "auth", "status"):
@@ -2440,6 +2739,21 @@ class MediaRangeChecks(unittest.TestCase):
                     with self.assertRaises(IncompleteRead) as error:
                         response.read()
                     self.assertEqual(error.exception.partial, self.payload[:8])
+
+    def test_changed_file_during_prefetch_does_not_leak_a_partial_part(self):
+        def upstream(headers):
+            reply = self.reply(headers)
+            if headers["Range"] == "bytes=16-23":
+                return self.Reply(reply.getvalue()[:3], reply.status, reply.headers)
+            if headers["Range"] == "bytes=19-23":
+                reply.headers["ETag"] = '"changed"'
+            return reply
+
+        with self.proxy(upstream) as url:
+            with urlopen(url, timeout=2) as response, self.assertRaises(IncompleteRead) as error:
+                response.read()
+            self.assertEqual(error.exception.partial, self.payload[:16])
+            self.assertIn(("bytes=19-23", '"same-file"'), self.requests)
 
     def test_server_ignoring_initial_range_keeps_normal_full_response(self):
         with self.proxy(lambda _: self.reply({})) as url:

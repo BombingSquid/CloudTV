@@ -20,6 +20,8 @@ static jbyteArray write_bytes(JNIEnv *env, jsize len, void *src) {
 import "C"
 import "unsafe"
 
+func main() {}
+
 func readBytes(env *C.JNIEnv, input C.jbyteArray) string {
 	n := C.count(env, input)
 	if n <= 0 || n > 8192 {

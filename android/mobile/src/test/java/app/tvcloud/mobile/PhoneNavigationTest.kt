@@ -1,6 +1,10 @@
 package app.tvcloud.mobile
 
 import com.nuvio.tv.cloud.CloudCandidate
+import com.nuvio.tv.cloud.CloudDrive
+import com.nuvio.tv.cloud.CloudDrivePreferences
+import com.nuvio.tv.cloud.CloudDriveSelection
+import com.nuvio.tv.cloud.CloudDriveSettingsRows
 import com.nuvio.tv.cloud.CloudDownloadFiles
 import com.nuvio.tv.cloud.CloudDownloadTask
 import com.nuvio.tv.cloud.CloudDownloadRequest
@@ -10,6 +14,7 @@ import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.ui.screens.player.PlayerNavigationArgs
 import com.nuvio.tv.ui.screens.player.schedulePauseOverlay
 import com.nuvio.tv.ui.screens.player.SubtitleSyncCue
+import com.nuvio.tv.ui.screens.player.LOCAL_SUBTITLE_PREFIX
 import android.media.AudioManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.swipe
@@ -24,6 +29,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOn
 import com.nuvio.tv.ui.screens.player.AspectMode
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import androidx.compose.ui.test.performScrollTo
@@ -221,18 +228,21 @@ class PhoneNavigationTest {
     fun subtitleLanguagesIncludeEverySourceAndKeepSpeedOnNarrowScreens() {
         val player = mockk<PlayerViewModel>(relaxed = true)
         every { player.playbackTimeline } returns MutableStateFlow(PlaybackTimelineState(duration = 90_000))
+        var openedPicker = 0
         val sidecar = Subtitle("zh", "file:///a.srt", "zh-tw", "随片源", null, true, label = "繁中版")
         val online = Subtitle("cn", "file:///b.srt", "zhs", "在线源", null, label = "简中版")
         val video = mutableStateOf(PlayerUiState(playbackSpeed = 1.25f, currentEpisode = 1,
             subtitleTracks = listOf(TrackInfo(3, "English SDH", "en"), TrackInfo(8, "双语", "chi")),
             selectedSubtitleTrackIndex = 3, addonSubtitles = listOf(online, sidecar)))
         compose.setContent {
-            if (video.value.showSubtitleOverlay) PhonePlayerPanels(video.value, player) {}
+            if (video.value.showSubtitleOverlay) PhonePlayerPanels(video.value, player, { openedPicker++ }) {}
             else PhonePlayerControls(video.value, player, {}, emptyList(), {}, null)
         }
         compose.onNodeWithText("1.25×").assertIsDisplayed().performTouchInput { click() }
         verify { player.onEvent(PlayerEvent.OnShowSpeedDialog) }
         compose.runOnIdle { video.value = video.value.copy(showSubtitleOverlay = true) }
+        compose.onNodeWithText("选择本地字幕").assertIsDisplayed().performTouchInput { click() }
+        compose.runOnIdle { assertEquals(1, openedPicker) }
         compose.onNodeWithText("English SDH").assertIsSelected()
         compose.onNodeWithText("中文").performTouchInput { click() }
         compose.onNodeWithText("English SDH").assertDoesNotExist()
@@ -250,6 +260,13 @@ class PhoneNavigationTest {
         verify(exactly = 2) { player.onEvent(PlayerEvent.OnSelectAddonSubtitle(online)) }
         compose.onNodeWithText("双语").performTouchInput { click() }
         verify { player.onEvent(PlayerEvent.OnSelectSubtitleTrack(8)) }
+        val local = Subtitle("a", LOCAL_SUBTITLE_PREFIX + "a.srt", "und", "本地", null, label = "双语.srt")
+        compose.runOnIdle { video.value = video.value.copy(selectedAddonSubtitle = local, failedSubtitleChoice = null) }
+        compose.onNodeWithText("当前 · 本地 · 双语.srt").assertIsDisplayed()
+        compose.onNodeWithText("手动微调").performTouchInput { click() }
+        verify { player.onEvent(PlayerEvent.OnShowSubtitleDelayOverlay) }
+        compose.onNodeWithText("关闭字幕").performTouchInput { click() }
+        verify { player.onEvent(PlayerEvent.OnDisableSubtitles) }
     }
 
     @Test fun playerButtonsDispatchPlaybackAndSubtitleActions() {
@@ -263,7 +280,7 @@ class PhoneNavigationTest {
                 Box(Modifier.fillMaxSize().zIndex(1f)) {
                     PhonePlayerControls(video.value, player, {}, emptyList(), {}, null)
                 }
-                PhonePlayerPanels(video.value, player) {}
+                PhonePlayerPanels(video.value, player, {}) {}
             }
         }
         compose.onNodeWithText("HDR 片源").assertIsDisplayed()
@@ -323,7 +340,7 @@ class PhoneNavigationTest {
         val state = MutableStateFlow(PlayerUiState(showAudioOverlay = true, audioTracks = listOf(audio)))
         every { player.controller._uiState } returns state
         every { player.controller.sourceFilterFullList } returns listOf(source)
-        compose.setContent { PhonePlayerPanels(state.collectAsState().value, player) {} }
+        compose.setContent { PhonePlayerPanels(state.collectAsState().value, player, {}) {} }
         compose.onNodeWithText("粤语").performTouchInput { click() }
         verify { player.onEvent(PlayerEvent.OnSelectAudioTrack(4)) }
         compose.runOnIdle { state.value = PlayerUiState(showEpisodesPanel = true, episodes = listOf(episode)) }
@@ -433,6 +450,33 @@ class PhoneNavigationTest {
         compose.onNodeWithText(compose.activity.getString(com.nuvio.tv.R.string.p2p_consent_enable)).assertExists()
     }
 
+    @Test fun defaultDriveRestrictionPersistsAndAutomaticClearsIt() {
+        val context = compose.activity
+        CloudDrivePreferences.save(context, CloudDriveSelection())
+        compose.setContent { Column { CloudDriveSettingsRows() } }
+        fun choose(label: String) {
+            compose.onNodeWithText("默认网盘").performClick()
+            compose.onNode(isSelectable() and hasText(label)).performClick()
+        }
+        try {
+            compose.onNodeWithText("只显示默认网盘").assertIsNotEnabled()
+            choose("夸克网盘")
+            compose.onNodeWithText("只显示默认网盘").performClick().assertIsOn()
+            compose.runOnIdle {
+                CloudDrivePreferences.initialize(context)
+                assertEquals(CloudDriveSelection(CloudDrive.QUARK, true), CloudDrivePreferences.selection.value)
+            }
+            choose("自动")
+            compose.onNodeWithText("只显示默认网盘").assertIsNotEnabled()
+            compose.runOnIdle {
+                CloudDrivePreferences.initialize(context)
+                assertEquals(CloudDriveSelection(), CloudDrivePreferences.selection.value)
+            }
+        } finally {
+            CloudDrivePreferences.save(context, CloudDriveSelection())
+        }
+    }
+
     @Test fun settingsTouchesReachPlayerPickerAndCloudAccount() {
         val mode = mutableStateOf(PlayerPreference.INTERNAL)
         var opened: String? = null
@@ -520,7 +564,7 @@ class PhoneNavigationTest {
         val player = mockk<PlayerViewModel>(relaxed = true)
         val state = PlayerUiState(showSubtitleStylePanel = true)
         compose.setContent {
-            PhonePlayerPanels(state.copy(subtitleStyle = state.subtitleStyle.copy(textColor = 0x80FFFFFF.toInt())), player) {}
+            PhonePlayerPanels(state.copy(subtitleStyle = state.subtitleStyle.copy(textColor = 0x80FFFFFF.toInt())), player, {}) {}
         }
         compose.onNodeWithContentDescription("减少文字透明度").performClick()
         verify { player.onEvent(PlayerEvent.OnSetSubtitleTextColor(0x66FFFFFF)) }

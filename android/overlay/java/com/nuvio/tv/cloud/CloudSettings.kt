@@ -23,6 +23,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,12 +36,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.nuvio.tv.ui.screens.settings.SettingsActionRow
+import com.nuvio.tv.ui.screens.settings.SettingsPickerOption
+import com.nuvio.tv.ui.screens.settings.SettingsSingleChoiceDialog
+import com.nuvio.tv.ui.screens.settings.SettingsToggleRow
 import com.nuvio.tv.ui.theme.NuvioTheme
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -67,9 +73,9 @@ internal fun CloudSettings(initialFocus: FocusRequester?) {
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("网盘连接", style = MaterialTheme.typography.headlineLarge, color = NuvioTheme.colors.TextPrimary)
+            Text("片源与网盘", style = MaterialTheme.typography.headlineLarge, color = NuvioTheme.colors.TextPrimary)
             Text(
-                "选择网盘以连接或管理账号。",
+                "连接或管理账号，并设置选源时优先使用的网盘。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = NuvioTheme.extendedColors.textSecondary
             )
@@ -119,7 +125,39 @@ internal fun CloudSettings(initialFocus: FocusRequester?) {
                     }
                 }
             }
+            CloudDriveSettingsRows()
         }
     }
     LaunchedEffect(initialFocus) { initialFocus?.requestFocus() }
+}
+
+@Composable
+internal fun CloudDriveSettingsRows() {
+    val context = LocalContext.current
+    val selection by CloudDrivePreferences.selection.collectAsStateWithLifecycle()
+    var picking by remember { mutableStateOf(false) }
+    SettingsActionRow(
+        title = "默认网盘",
+        subtitle = "指定后优先列出该网盘的片源，仍可手动选择其他网盘。",
+        value = selection.preferred.label,
+        onClick = { picking = true }
+    )
+    SettingsToggleRow(
+        title = "只显示默认网盘",
+        subtitle = if (selection.preferred == CloudDrive.AUTO) "请先指定默认网盘。"
+            else "仅搜索该网盘，保留其他网盘的授权、历史和本机下载。",
+        checked = selection.onlyDefault,
+        enabled = selection.preferred != CloudDrive.AUTO,
+        onToggle = { CloudDrivePreferences.save(context, selection.copy(onlyDefault = !selection.onlyDefault)) }
+    )
+    if (picking) SettingsSingleChoiceDialog(
+        title = "默认网盘",
+        options = CloudDrive.entries.map { SettingsPickerOption(it, it.label) },
+        selectedValue = selection.preferred,
+        onOptionSelected = {
+            CloudDrivePreferences.save(context, selection.copy(preferred = it))
+            picking = false
+        },
+        onDismiss = { picking = false }
+    )
 }

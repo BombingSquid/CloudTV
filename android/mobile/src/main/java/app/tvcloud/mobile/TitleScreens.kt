@@ -55,12 +55,16 @@ import com.nuvio.tv.cloud.CloudCandidate
 import com.nuvio.tv.cloud.CloudDownloadConfirmDialog
 import com.nuvio.tv.cloud.CloudDownloadRequest
 import com.nuvio.tv.cloud.CloudEngine
+import com.nuvio.tv.cloud.CloudDrivePreferences
+import com.nuvio.tv.cloud.CloudLoginActivity
+import com.nuvio.tv.cloud.CloudPlaybackFailure
 import com.nuvio.tv.cloud.candidates
 import com.nuvio.tv.cloud.hasExternalVideoPlayer
 import com.nuvio.tv.cloud.preloadIndex
 import com.nuvio.tv.cloud.imdbRatingLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -309,11 +313,20 @@ private fun SourceScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var filter by rememberSaveable(target.key) { mutableStateOf(SourceFilter.ALL.name) }
+    val preferences by CloudDrivePreferences.selection.collectAsState()
+    var showOthers by remember(target.key, preferences) { mutableStateOf(false) }
+    val selection = preferences.forSearch(showOthers)
+    val filters = remember(selection) {
+        val drives = listOf(SourceFilter.ALI, SourceFilter.QUARK)
+            .filter { selection.onlyKey == null || it.providerKey == selection.onlyKey }
+        listOf(SourceFilter.ALL) + selection.prioritize(drives) { it.providerKey } + SourceFilter.MAGNET
+    }
+    var selectedFilter by rememberSaveable(target.key, selection) { mutableStateOf(SourceFilter.ALL.name) }
+    val filter = selectedFilter.takeIf { name -> filters.any { it.name == name } } ?: SourceFilter.ALL.name
     var revision by remember(target.key) { mutableIntStateOf(0) }
-    var completeDrives by remember(target.key, revision) { mutableStateOf(emptySet<String>()) }
-    var expanded by remember(target.key, revision) { mutableStateOf(emptySet<String>()) }
-    var driveRows by remember(target.key) { mutableStateOf(emptyList<CloudCandidate>()) }
+    var completeDrives by remember(target.key, revision, selection) { mutableStateOf(emptySet<String>()) }
+    var expanded by remember(target.key, revision, selection) { mutableStateOf(emptySet<String>()) }
+    var driveRows by remember(target.key, selection) { mutableStateOf(emptyList<CloudCandidate>()) }
     var magnetRows by remember(target.key) { mutableStateOf(emptyList<CloudCandidate>()) }
     val nav = LocalPhoneNav.current
     val torrent = remember(context) { context.phoneServices.torrents() }
@@ -321,24 +334,23 @@ private fun SourceScreen(
     val candidates = remember(driveRows, magnetRows) { driveRows + magnetRows }
     var consent by remember(target.key) { mutableStateOf<Pair<CloudCandidate, Boolean>?>(null) }
     var magnetState by remember(target.key) { mutableStateOf<Result<Unit>?>(null) }
-    var driveState by remember(target.key) { mutableStateOf<Result<Unit>?>(null) }
+    var driveState by remember(target.key, selection) { mutableStateOf<Result<Unit>?>(null) }
     val state = when (filter) {
         SourceFilter.MAGNET.name -> magnetState
         SourceFilter.ALL.name -> if (magnetState == null || driveState == null) null
             else listOf(magnetState, driveState).firstOrNull { it?.isFailure == true } ?: driveState
         else -> driveState
     }
-    var download by remember(target.key) { mutableStateOf<CloudDownloadRequest?>(null) }
-    var preparingDownload by remember(target.key) { mutableStateOf(false) }
+    var download by remember(target.key) { mutableStateOf<(() -> CloudDownloadRequest)?>(null) }
     val notice = remember { SnackbarHostState() }
-    var openJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var openJob by remember(target.key) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var opening by remember(target.key) { mutableStateOf(false) }
     var openingCandidate by remember(target.key) { mutableStateOf<CloudCandidate?>(null) }
     var openStage by remember(target.key) { mutableStateOf<CloudEngine.OpenSourceStage?>(null) }
     var authCancelled by remember(target.key) { mutableStateOf<String?>(null) }
     var elapsedSec by remember(target.key, revision) { mutableIntStateOf(0) }
     var failure by remember(target.key) { mutableStateOf(false) }
-    var choice by remember(target.key) { mutableStateOf<CloudCandidate?>(null) }
+    var choice by remember(target.key, selection) { mutableStateOf<CloudCandidate?>(null) }
     val mediaKey = CloudLocalSources.mediaKey(target.ref.type, target.videoId, target.season, target.episode)
     val local = rememberLocalSources(mediaKey, emptyList(), revision).orEmpty()
     val downloads = if (filter == SourceFilter.ALL.name) local else emptyList()
@@ -358,7 +370,9 @@ private fun SourceScreen(
             }
         }
     }
-    val providers = remember(candidates) { candidates.map(CloudCandidate::provider).toSet() }
+    val providers = remember(candidates, preferences) {
+        candidates.map(CloudCandidate::provider).toSet() + listOfNotNull(preferences.onlyKey)
+    }
     var connected by remember { mutableStateOf(emptyMap<String, Boolean>()) }
     LaunchedEffect(providers, opening, revision, CloudEngine.generation()) {
         if (!opening) connected = withContext(Dispatchers.IO) {
@@ -373,8 +387,20 @@ private fun SourceScreen(
             elapsedSec++
         }
     }
+    fun resetOpen() {
+        opening = false
+        openingCandidate = null
+        openStage = null
+        openJob = null
+    }
+    fun cancelOpen() {
+        openJob?.cancel()
+        resetOpen()
+    }
+    DisposableEffect(target.key) { onDispose { openJob?.cancel() } }
     fun play(candidate: CloudCandidate, external: Boolean) {
         if (opening) return
+        notice.currentSnackbarData?.dismiss()
         if (external && !hasExternalVideoPlayer(context)) {
             missingExternalPlayer(context)
             return
@@ -410,18 +436,28 @@ private fun SourceScreen(
                             authCancelled = "已取消${name}授权，可继续选择其他可用片源"
                         }
                     },
-                    onFailure = { failure = true }
+                    onFailure = { error ->
+                        ensureActive()
+                        val reason = error as? CloudPlaybackFailure
+                        val message = reason?.userMessage ?: "未能打开片源，请重试或换源"
+                        val refresh = reason?.refreshSources == true
+                        scope.launch {
+                            val action = if (refresh) "刷新片源" else "重试"
+                            if (notice.showSnackbar(message, action, duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
+                                if (refresh) revision++ else play(candidate, external)
+                            }
+                        }
+                    }
                 )
             } finally {
-                opening = false
-                openingCandidate = null
-                openStage = null
+                // A cancelled request may still be unwinding a blocking drive call.
+                if (isActive) resetOpen()
             }
         }
     }
-    androidx.activity.compose.BackHandler(opening) { openJob?.cancel() }
-    download?.let { request ->
-        CloudDownloadConfirmDialog(request, onDismiss = { download = null }, onQueued = {
+    androidx.activity.compose.BackHandler(openingCandidate != null) { cancelOpen() }
+    download?.let { prepareRequest ->
+        CloudDownloadConfirmDialog(prepareRequest, onDismiss = { download = null }, onQueued = {
             download = null
             scope.launch {
                 notice.currentSnackbarData?.dismiss()
@@ -465,14 +501,14 @@ private fun SourceScreen(
         magnetRows = emptyList()
         magnetState = attempt { magnetRows = magnetCandidates(target) }
     }
-    LaunchedEffect(target.key, revision) {
+    LaunchedEffect(target.key, revision, selection) {
         driveState = null
         driveRows = emptyList()
         failure = false
         driveState = attempt {
             withTimeoutOrNull(75_000) {
                 CloudEngine.candidates(target.ref.kind.api, target.ref.id, target.season.takeIf { target.episode > 0 }, target.episode.takeIf { it > 0 },
-                    onCompletion = { completeDrives = it }).collect { driveRows = it }
+                    selection = selection, onCompletion = { completeDrives = it }).collect { driveRows = it }
             } ?: throw IOException("Source search deadline")
         }
     }
@@ -528,7 +564,7 @@ private fun SourceScreen(
                         }
                     }
                     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(SourceFilter.entries, key = { it.name }) { item ->
+                        items(filters, key = { it.name }) { item ->
                             val countLabel = when (item) {
                                 SourceFilter.ALL -> if (driveState == null || magnetState == null) "${item.label} ${candidates.size + local.size}…" else "${item.label} ${candidates.size + local.size}"
                                 else -> {
@@ -547,10 +583,28 @@ private fun SourceScreen(
                             }
                             FilterChip(
                                 item.name == filter,
-                                { filter = item.name },
+                                { selectedFilter = item.name },
                                 { Text(countLabel, maxLines = 1) },
                                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = ActionColor, selectedLabelColor = Ink)
                             )
+                        }
+                    }
+                    preferences.onlyKey?.let { key ->
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                            if (connected[key] == false) TextButton(
+                                enabled = !opening,
+                                onClick = {
+                                    scope.launch {
+                                        if (CloudLoginActivity.connect(context, key, "连接后将重新查找片源")) revision++
+                                    }
+                                }
+                            ) { Text("连接${preferences.preferred.label}", color = ActionColor) }
+                            if (driveState != null && counts[key] == null) TextButton(
+                                enabled = !opening, onClick = { revision++ }
+                            ) { Text("重试", color = ActionColor) }
+                            TextButton(enabled = !opening, onClick = { showOthers = !showOthers }) {
+                                Text(if (showOthers) "仅看${preferences.preferred.label}" else "临时查看其他网盘", color = ActionColor)
+                            }
                         }
                     }
                 }
@@ -609,18 +663,9 @@ private fun SourceScreen(
                     SourceRow(
                         candidate = candidate,
                         needsConnection = connected[candidate.provider] == false,
-                        enabled = !opening && !preparingDownload,
+                        enabled = !opening && download == null,
                         onDownload = {
-                            preparingDownload = true
-                            scope.launch {
-                                try {
-                                    attempt { withContext(Dispatchers.IO) { candidate.downloadRequest(target) } }
-                                        .onSuccess { download = it }
-                                        .onFailure { android.widget.Toast.makeText(context, "无法读取下载片源，请刷新重试", android.widget.Toast.LENGTH_LONG).show() }
-                                } finally {
-                                    preparingDownload = false
-                                }
-                            }
+                            if (!opening && download == null) download = { candidate.downloadRequest(target) }
                         },
                         onExternal = { play(candidate, true) }
                     ) {
@@ -631,7 +676,7 @@ private fun SourceScreen(
                         }
                     }
                 }
-                SourceFilter.entries.filter { it == SourceFilter.ALI || it == SourceFilter.QUARK }.forEach { drive ->
+                filters.filter { it == SourceFilter.ALI || it == SourceFilter.QUARK }.forEach { drive ->
                     val provider = drive.providerKey!!
                     val more = (counts[provider] ?: 0) - 5
                     if (more > 0 && provider !in expanded && (filter == SourceFilter.ALL.name || filter == drive.name)) {
@@ -652,7 +697,7 @@ private fun SourceScreen(
                             PageState(if (filter == SourceFilter.ALL.name) "没有找到可用片源" else "这个来源下暂无片源")
                             if (filter != SourceFilter.ALL.name && candidates.isNotEmpty()) {
                                 OutlinedButton(
-                                    onClick = { filter = SourceFilter.ALL.name },
+                                    onClick = { selectedFilter = SourceFilter.ALL.name },
                                     border = BorderStroke(1.dp, SelectedBorder),
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
@@ -666,7 +711,7 @@ private fun SourceScreen(
         }
         SnackbarHost(notice, Modifier.align(Alignment.BottomCenter))
         openingCandidate?.let { active ->
-            OpenSourceOverlay(candidate = active, stage = openStage, targetLabel = target.label, cancel = { openJob?.cancel() })
+            OpenSourceOverlay(candidate = active, stage = openStage, targetLabel = target.label, cancel = ::cancelOpen)
         }
     }
 }
@@ -718,10 +763,12 @@ private fun OpenSourceOverlay(
     val (headline, detail) = when (stage) {
         CloudEngine.OpenSourceStage.AUTHORIZING ->
             "正在连接${providerName}" to "请在授权页完成登录或扫码，完成后将自动续播《${targetLabel}》"
+        CloudEngine.OpenSourceStage.TRANSFERRING ->
+            "正在转存到${providerName}" to "正在确认《${targetLabel}》是否已转存（已用时 ${stageSec} 秒）…"
         CloudEngine.OpenSourceStage.MINTING_LINK ->
-            (if (candidate.owned) "正在打开已有文件" else "正在准备网盘文件") to "正在获取《${targetLabel}》播放直链（已用时 ${stageSec} 秒）…"
+            "正在获取播放地址" to "正在连接${providerName}（已用时 ${stageSec} 秒）…"
         else ->
-            "正在准备播放《${targetLabel}》" to "检查${providerName}连接状态并解析直链（已等待 ${stageSec} 秒）…"
+            "正在准备播放《${targetLabel}》" to "检查${providerName}连接状态（已等待 ${stageSec} 秒）…"
     }
     Box(
         Modifier
@@ -743,11 +790,7 @@ private fun OpenSourceOverlay(
             ) {
                 CircularProgressIndicator(Modifier.size(34.dp), color = ActionColor, strokeWidth = 2.5.dp)
                 SpecPill(
-                    when (stage) {
-                        CloudEngine.OpenSourceStage.AUTHORIZING -> "网盘账号授权"
-                        CloudEngine.OpenSourceStage.MINTING_LINK -> "获取播放链接"
-                        else -> "准备播放直链"
-                    },
+                    providerName,
                     SelectedFill, MainText, SelectedBorder
                 )
                 Text(headline, color = MainText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)

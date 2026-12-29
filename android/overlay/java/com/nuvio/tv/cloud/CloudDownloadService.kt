@@ -53,6 +53,7 @@ internal class CloudDownloadService : Service() {
     private var currentId: String? = null
     private var lastStartId = 0
     private var pendingCommands = 0
+    private var rejectedCommand: Intent? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -61,7 +62,9 @@ internal class CloudDownloadService : Service() {
         try {
             ServiceCompat.startForeground(this, 0x7EC2, notification("准备下载", 0, 0),
                 if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)
+            rejectedCommand = null
         } catch (_: Exception) {
+            rejectedCommand = intent
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -90,13 +93,7 @@ internal class CloudDownloadService : Service() {
                                 }
                             }
                         }
-                        "retry" -> withContext(Dispatchers.IO) {
-                            CloudDownloads.update(id) { task ->
-                                if (task.status in setOf(CloudDownloadStatus.FAILED, CloudDownloadStatus.CANCELLED)) {
-                                    task.copy(status = CloudDownloadStatus.QUEUED, error = null, needsAuthorization = false, speedBytes = 0)
-                                } else task
-                            }
-                        }
+                        "retry" -> withContext(Dispatchers.IO) { CloudDownloads.retry(id) }
                     }
                 }
             } catch (error: Exception) {
@@ -294,14 +291,10 @@ internal class CloudDownloadService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        CloudDownloads.tasks.value.filter { it.status == CloudDownloadStatus.QUEUED }.forEach { task ->
-            try {
-                CloudDownloads.update(task.request.id) {
-                    it.copy(status = CloudDownloadStatus.FAILED, error = "下载服务已停止，请重试")
-                }
-            } catch (_: Exception) {
-                android.util.Log.w("TVCloud", "Could not persist interrupted download")
-            }
+        try {
+            CloudDownloads.serviceStopped(rejectedCommand != null, rejectedCommand?.getStringExtra("id"))
+        } catch (_: Exception) {
+            android.util.Log.w("TVCloud", "Could not persist interrupted download")
         }
         super.onDestroy()
     }

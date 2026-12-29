@@ -14,6 +14,29 @@ import kotlinx.coroutines.flow.lastOrNull
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
+internal fun CloudDriveSelection.scopeGroups(groups: List<StreamSourceGroup>): List<StreamSourceGroup> {
+    val only = onlyKey
+    val visible = if (only == null) groups else groups.filter {
+        !CloudStreams.isDriveGroup(it.sourceId) || it.sourceId == "tvcloud:$only"
+    }
+    return prioritize(visible) { it.sourceId.removePrefix("tvcloud:") }
+}
+
+internal fun CloudDriveSelection.allows(stream: Stream): Boolean {
+    val only = onlyKey ?: return true
+    val url = stream.url
+    return when {
+        url?.startsWith("tvcloud://") == true -> url.startsWith("tvcloud://$only/")
+        CloudStreams.isDriveGroup(stream.sourceId) -> stream.sourceId == "tvcloud:$only"
+        else -> true
+    }
+}
+
+internal fun List<Stream>.orderedForCloudDisplay(): List<Stream> {
+    val selection = CloudDrivePreferences.selection.value
+    return selection.prioritize(sortedByDescending { it.wasLastWatched }) { it.sourceId?.removePrefix("tvcloud:") }
+}
+
 internal class CloudStreams(private val context: Context) : StreamSourceProvider {
     companion object {
         const val QUERY_BUDGET_MS = 75_000L
@@ -39,7 +62,8 @@ internal class CloudStreams(private val context: Context) : StreamSourceProvider
         }
 
         fun snapshots(
-            groups: List<StreamSourceGroup>, type: String, videoId: String, season: Int?, episode: Int?
+            groups: List<StreamSourceGroup>, type: String, videoId: String, season: Int?, episode: Int?,
+            selection: CloudDriveSelection = CloudDrivePreferences.selection.value
         ): Flow<List<AddonStreams>> {
             val (base, s, e) = address(type, videoId, season, episode) ?: return emptyFlow()
             fun build(candidates: List<CloudCandidate>, complete: Set<String>?): List<AddonStreams> {
@@ -67,7 +91,7 @@ internal class CloudStreams(private val context: Context) : StreamSourceProvider
             return kotlinx.coroutines.flow.flow {
                 val completed = java.util.concurrent.atomic.AtomicReference<Set<String>>()
                 var latest = emptyList<CloudCandidate>()
-                CloudEngine.candidates(type, base, s, e, onCompletion = completed::set).collect { candidates ->
+                CloudEngine.candidates(type, base, s, e, selection, onCompletion = completed::set).collect { candidates ->
                     latest = candidates
                     emit(build(candidates, null))
                 }
@@ -114,19 +138,23 @@ internal class CloudStreams(private val context: Context) : StreamSourceProvider
 
     override suspend fun resolveMatchStreams(sourceId: String, type: String, videoId: String, season: Int?, episode: Int?): List<Stream> =
         withContext(Dispatchers.IO) {
-            val group = groups.firstOrNull { it.sourceId == sourceId } ?: return@withContext emptyList()
+            val selection = CloudDrivePreferences.selection.value
+            val group = selection.scopeGroups(groups).firstOrNull { it.sourceId == sourceId } ?: return@withContext emptyList()
             if (sourceId == "tvcloud:magnet") {
                 return@withContext magnetResults(group, type, videoId, season, episode)
             }
-            snapshots(listOf(group), type, videoId, season, episode).lastOrNull()?.firstOrNull()?.streams.orEmpty()
+            snapshots(listOf(group), type, videoId, season, episode, selection).lastOrNull()?.firstOrNull()?.streams.orEmpty()
         }
 
     override fun isDeferredUrl(url: String?) = url?.startsWith("tvcloud://") == true
 
-    override suspend fun resolveDeferredUrl(url: String, forceMint: Boolean): String? {
+    override suspend fun resolveDeferredUrl(url: String, forceMint: Boolean, onStatus: (String) -> Unit): String? {
         val uri = android.net.Uri.parse(url)
-        val provider = uri.host?.takeIf { it == "aliyun" || it == "quark" } ?: return null
-        val ticket = uri.lastPathSegment?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{32}")) } ?: return null
-        return CloudEngine.openSource(context, provider, ticket, "授权完成后将自动续播所选片源")
+        val provider = uri.host?.takeIf { it == "aliyun" || it == "quark" } ?: throw CloudPlaybackFailure("source")
+        val ticket = uri.lastPathSegment?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{32}")) }
+            ?: throw CloudPlaybackFailure("source")
+        return CloudEngine.openSource(context, provider, ticket, "授权完成后将自动续播所选片源") {
+            onStatus(it.status)
+        }
     }
 }

@@ -1,0 +1,6 @@
+mpv for Windows x86_64, release 20261210, git afd386480c
+https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210
+https://github.com/mpv-player/mpv/tree/afd386480c
+See LICENSE-mpv.txt and LICENSE-mpv-GPL.txt for upstream license information.
+The unmodified mpv.exe and d3dcompiler_43.dll are extracted at build time
+from mpv-x86_64-20261210-git-afd386480c.7z (verified by SHA-256).

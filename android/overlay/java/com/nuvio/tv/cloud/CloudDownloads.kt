@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.json.JSONObject
 
 private val downloadJson = Json { ignoreUnknownKeys = true }
 
@@ -31,6 +32,22 @@ internal data class CloudDownloadRequest(
     val title: String? = null,
     val mediaKey: String? = null
 ) {
+    fun cloudFileIdentity(): String? {
+        val item = runCatching { JSONObject(snapshot ?: return null) }.getOrNull() ?: return null
+        if (!item.isNull("path")) item.optString("path").takeIf { it.isNotEmpty() }?.let { return it }
+        if (item.isNull("share_id") || item.isNull("file_id")) return null
+        return "$provider:${item.getString("share_id")}:${item.getString("file_id")}"
+    }
+
+    fun sameSource(other: CloudDownloadRequest): Boolean {
+        if (provider != other.provider) return false
+        if (provider == "magnet") {
+            return !infoHash.isNullOrBlank() && infoHash.equals(other.infoHash, ignoreCase = true) &&
+                fileIndex == other.fileIndex && (fileIndex != null || name == other.name)
+        }
+        return cloudFileIdentity()?.let { it == other.cloudFileIdentity() } == true
+    }
+
     companion object {
         fun supports(stream: Stream): Boolean = stream.isTorrent() ||
             stream.url?.startsWith("tvcloud://aliyun/") == true ||
@@ -63,8 +80,6 @@ internal data class CloudDownloadRequest(
                 qualityBadge = quality, title = title, mediaKey = mediaKey
             )
         }
-
-
     }
 }
 
@@ -123,12 +138,44 @@ internal object CloudDownloads {
     }
 
     @Synchronized
-    fun enqueue(task: CloudDownloadTask, startService: () -> Unit = {}) {
+    fun enqueue(task: CloudDownloadTask, startService: () -> Unit = {}): Boolean {
         check(file != null)
         check(mutableTasks.value.none { it.request.id == task.request.id })
+        // A second tap can mint a new UUID for the same file. Keep the existing progress.
+        if (task.status == CloudDownloadStatus.QUEUED && hasActiveCopy(task)) return false
         // The service takes this same lock in load() before it can drain the queue.
         startService()
         replace(mutableTasks.value + task)
+        return true
+    }
+
+    private fun hasActiveCopy(task: CloudDownloadTask) = mutableTasks.value.any {
+        (it.status == CloudDownloadStatus.QUEUED || it.status == CloudDownloadStatus.DOWNLOADING) &&
+            task.folderUri == it.folderUri && task.request.sameSource(it.request)
+    }
+
+    fun retry(id: String) = update(id) { task ->
+        when {
+            task.status != CloudDownloadStatus.FAILED && task.status != CloudDownloadStatus.CANCELLED -> task
+            hasActiveCopy(task) -> task.copy(error = "本片源已在下载中，请查看下载进度")
+            else -> task.copy(status = CloudDownloadStatus.QUEUED, error = null, needsAuthorization = false, speedBytes = 0)
+        }
+    }
+
+    // Wait for enqueue() to finish persisting before reporting a rejected foreground start.
+    @Synchronized
+    fun serviceStopped(startRejected: Boolean, commandId: String?) {
+        val message = if (startRejected) "系统不允许启动下载服务，请检查后台运行权限后重试" else "下载服务已停止，请重试"
+        val current = mutableTasks.value
+        val stopped = current.map { task ->
+            when {
+                task.status == CloudDownloadStatus.QUEUED ->
+                    task.copy(status = CloudDownloadStatus.FAILED, error = message)
+                task.request.id == commandId && task.status != CloudDownloadStatus.DONE -> task.copy(error = message)
+                else -> task
+            }
+        }
+        if (stopped != current) replace(stopped)
     }
 
     @Synchronized
@@ -199,7 +246,8 @@ internal class CloudDownloadFiles(private val context: Context) {
 
     fun offlineState(task: CloudDownloadTask): OfflineFileState {
         val folder = runCatching { directory(task, forReading = true) }.getOrElse { return OfflineFileState.UNMOUNTED }
-        return if (readableFile(folder, task) != null) OfflineFileState.READY else OfflineFileState.MISSING
+        val file = runCatching { readableFile(folder, task) }.getOrNull()
+        return if (file != null) OfflineFileState.READY else OfflineFileState.MISSING
     }
 
     fun stats(folderUri: String?): StorageSpaceStats = runCatching {
@@ -216,6 +264,22 @@ internal class CloudDownloadFiles(private val context: Context) {
         val stat = runCatching { StatFs(dir.path) }.getOrNull()
         StorageSpaceStats(stat?.availableBytes ?: -1, stat?.totalBytes ?: -1, mounted = true)
     }.getOrElse { StorageSpaceStats(availableBytes = -1L, totalBytes = -1L, mounted = false) }
+
+    fun resumeProblem(task: CloudDownloadTask): String? {
+        val space = stats(task.folderUri)
+        if (!space.mounted) {
+            return if (task.folderUri == null) "本机存储不可写，请检查后重试" else "请接回原存储设备并确认可写后重试"
+        }
+        val expected = task.totalBytes.takeIf { it > 0 } ?: task.request.estimatedBytes
+        val saved = runCatching {
+            // A process can be interrupted between the final rename and recording DONE.
+            val part = partial(task)
+            if (part.exists()) part.length() else completed(task).length()
+        }.getOrDefault(0L)
+        return if (space.availableBytes >= 0 && expected - saved > space.availableBytes) {
+            "原存储位置空间不足，请释放空间后继续下载"
+        } else null
+    }
 
     private fun name(task: CloudDownloadTask): String =
         UUID.fromString(task.request.id).toString() + "_" + safeDownloadName(task.request.name)

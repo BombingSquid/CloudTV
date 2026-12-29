@@ -1,0 +1,42 @@
+/* Service dialogs share the main settings palette and focus treatment. */
+#overlay.svc-sheet .panel{width:min(540px,100%);max-height:min(820px,90dvh)}
+.svc-sheet .panelBody{padding-top:3px;scroll-padding-block:12px}
+.svc-sheet .panelBody[aria-busy=true]>*:not(.svc-message){opacity:.58;pointer-events:none}
+.svc-sheet .panelHead h2{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.svc-info{margin:5px 3px 16px;color:var(--soft);line-height:1.72;font-size:14px;overflow-wrap:anywhere}
+.svc-label{font-size:13px;font-weight:550;color:var(--muted);padding:17px 4px 9px}
+.svc-label:first-child,.svc-info+.svc-label{padding-top:0}
+.svc-group{border-radius:16px;background:#ffffff0b;box-shadow:inset 0 0 0 1px #ffffff0c}
+.svc-line{width:100%;display:flex;align-items:center;justify-content:space-between;gap:15px;white-space:normal;text-align:left;padding:14px 16px;min-height:55px;font-size:15px;line-height:1.55}
+.svc-line>span:first-child{overflow-wrap:anywhere;min-width:0}
+.svc-line:hover{background:#ffffff0b}
+.svc-line:active{transform:none}
+.svc-line small{display:block;color:var(--muted);font-size:13px;font-weight:400;margin-top:3px}
+.svc-group>.svc-line+.svc-line,.svc-addon+.svc-addon{border-top:1px solid #ffffff10}
+.svc-value{flex-shrink:0;display:flex;align-items:center;gap:5px;color:var(--soft);font-size:14px}
+.svc-value .ic{width:16px;height:16px;opacity:.64}
+.svc-group+.modal-row{margin-top:12px}
+.svc-switch{padding:3px;width:39px;height:23px;background:#51535b;border-radius:99px;flex-shrink:0;transition:background .2s}
+.svc-switch:before{display:block;content:"";width:17px;height:17px;border-radius:50%;background:#fff;transition:transform .2s var(--ease)}
+[aria-checked=true]>.svc-switch{background:#efeff1}
+[aria-checked=true]>.svc-switch:before{transform:translateX(16px);background:#121317}
+.svc-addon{display:flex;align-items:center;padding-right:9px}
+.svc-addon .svc-line{flex:1;min-width:0}
+.svc-addon .tool .ic{width:17px}
+.svc-addon .tool:hover{color:#ffaaa8}
+.svc-field{display:grid;gap:7px;font-size:14px;color:var(--soft);margin-top:14px}
+.svc-field input{color:var(--text);background:#ffffff0c;border:1px solid #ffffff22;padding:12px 14px;font-size:15px;border-radius:12px;min-width:0;width:100%}
+.svc-field input::placeholder{color:var(--muted)}
+.svc-field input:focus{border-color:var(--text);box-shadow:0 0 0 2px #ffffff20}
+.svc-message{padding:13px 15px;margin-top:15px;font-size:14px;color:var(--soft);line-height:1.6;background:#ffffff0a;border-radius:12px;overflow-wrap:anywhere}
+.svc-confirm{display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:10px;margin-top:22px}
+.svc-primary,.svc-primary:hover{background:#f4f4f6;color:#111216}
+.svc-primary:hover{background:#dddfe4}
+.svc-danger{background:#ef757522;color:#ffb4b4}
+.svc-danger:hover{background:#ef757540;color:#ffd5d5}
+.svc-seasons{flex-wrap:wrap;gap:8px;margin-bottom:16px}
+@media(max-width:480px){
+ .svc-line{font-size:14px;padding:12px;gap:9px}
+ .svc-value{font-size:13px}
+}
+

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Environment
 import android.os.storage.StorageManager
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.rememberScrollState
@@ -71,11 +72,15 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.core.build.AppFeaturePolicy
 import com.nuvio.tv.core.torrent.TorrentSettings
-import com.nuvio.tv.core.torrent.TorrentSettingsData
+import com.nuvio.tv.ui.components.NuvioDialog
 import com.nuvio.tv.ui.components.P2pConsentDialog
+import com.nuvio.tv.ui.components.tvTouchAction
 import com.nuvio.tv.ui.theme.NuvioTheme
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -153,21 +158,20 @@ private fun formatEta(remainingBytes: Long, speedBytes: Long): String? {
     }
 }
 
-private suspend fun enqueueDownloadTask(
-    context: Context,
-    request: CloudDownloadRequest,
-    folderUri: String?,
-    folderName: String
-) {
-    withContext(Dispatchers.IO) { CloudDownloads.load(context) }
-    if (request.provider != "magnet" && !CloudEngine.isConnectedLocally(request.provider)) {
-        check(CloudLoginActivity.connect(context, request.provider, "加入离线下载：${request.name}")) { "已取消网盘授权" }
-    }
-    val task = CloudDownloadTask(request, folderUri, folderName)
-    withContext(Dispatchers.IO) {
-        CloudDownloadFiles(context).stats(folderUri).problem(request.estimatedBytes, folderUri != null)?.let(::error)
-        CloudDownloads.enqueue(task) { CloudDownloadService.command(context) }
-    }
+private enum class QueueStep(val label: String, val failure: String) {
+    CHECKING("正在检查存储…", "无法读取下载记录，请检查本机存储空间后重试"),
+    P2P("正在检查 P2P…", "无法保存 P2P 设置，请重试"),
+    AUTHORIZING("正在检查网盘授权…", "网盘授权失败，请重新登录后重试"),
+    STARTING("正在加入队列…", "无法启动下载，请检查本机存储空间和后台运行权限后重试")
+}
+
+private const val AUTH_CANCELLED = "已取消网盘授权，可重试并重新授权"
+
+private suspend fun authorizeDownload(context: Context, task: CloudDownloadTask): Boolean {
+    val request = task.request
+    if (request.provider == "magnet") return true
+    if (!task.needsAuthorization && withContext(Dispatchers.IO) { CloudEngine.isConnectedLocally(request.provider) }) return true
+    return CloudLoginActivity.connect(context, request.provider, "继续离线下载：${request.name}")
 }
 
 @Composable
@@ -216,7 +220,7 @@ private fun TvActionBtn(
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = 48.dp).tvTouchAction(enabled, onClick),
         colors = ButtonDefaults.colors(
             containerColor = container,
             contentColor = content,
@@ -235,6 +239,45 @@ private fun TvActionBtn(
 
 @Composable
 internal fun CloudDownloadConfirmDialog(
+    prepareRequest: () -> CloudDownloadRequest,
+    onDismiss: () -> Unit,
+    onQueued: () -> Unit
+) {
+    var attempt by remember(prepareRequest) { mutableStateOf(0) }
+    var result by remember(prepareRequest, attempt) { mutableStateOf<Result<CloudDownloadRequest>?>(null) }
+    LaunchedEffect(prepareRequest, attempt) {
+        result = try {
+            Result.success(withContext(Dispatchers.IO) { prepareRequest() })
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            Result.failure(failure)
+        }
+    }
+    val request = result?.getOrNull()
+    if (request != null) {
+        ConfirmPreparedDownload(request, onDismiss, onQueued)
+        return
+    }
+
+    val failed = result?.isFailure == true
+    val focus = remember { FocusRequester() }
+    NuvioDialog(
+        onDismiss = onDismiss,
+        title = if (failed) "无法读取下载片源" else "正在准备下载…",
+        subtitle = if (failed) "请重试，或返回刷新片源后再下载。" else null
+    ) {
+        LaunchedEffect(failed) { focus.requestFocus() }
+        if (!failed) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = NuvioTheme.colors.Primary)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
+            TvActionBtn("取消", onClick = onDismiss, modifier = if (failed) Modifier else Modifier.focusRequester(focus))
+            if (failed) TvActionBtn("重试", onClick = { attempt++ }, modifier = Modifier.focusRequester(focus), primary = true)
+        }
+    }
+}
+
+@Composable
+private fun ConfirmPreparedDownload(
     request: CloudDownloadRequest,
     onDismiss: () -> Unit,
     onQueued: () -> Unit
@@ -244,7 +287,6 @@ internal fun CloudDownloadConfirmDialog(
     val startFocus = remember { FocusRequester() }
     val folderFocus = remember { FocusRequester() }
     val settings = remember { TorrentSettings(context.applicationContext) }
-    val torrentSettings by settings.settings.collectAsStateWithLifecycle(initialValue = TorrentSettingsData())
     val preferences = remember { context.getSharedPreferences("tvcloud_downloads", 0) }
     var folder by remember { mutableStateOf(preferences.getString("folder", null)) }
     var folderName by remember {
@@ -253,67 +295,90 @@ internal fun CloudDownloadConfirmDialog(
     val files = remember(context) { CloudDownloadFiles(context) }
     val revision = storageRevision(context)
     var stats by remember(folder) { mutableStateOf<StorageSpaceStats?>(null) }
-    var removable by remember { mutableStateOf(emptyList<Pair<File, String>>()) }
+    var recheck by remember { mutableStateOf(0) }
     var choosingFolder by remember { mutableStateOf(false) }
     var returnToFolder by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    var step by remember { mutableStateOf<QueueStep?>(null) }
+    val busy = step != null
     var error by remember { mutableStateOf<String?>(null) }
     var consent by remember { mutableStateOf(false) }
     val estimated = request.estimatedBytes
     val problem = stats?.problem(estimated, folder != null)
 
-    LaunchedEffect(folder, revision) {
+    LaunchedEffect(folder, revision, recheck) {
+        stats = null
         stats = withContext(Dispatchers.IO) { files.stats(folder) }
     }
-    LaunchedEffect(choosingFolder, revision) {
-        if (choosingFolder) removable = withContext(Dispatchers.IO) { discoverRemovableStorages(context) }
-    }
-    LaunchedEffect(choosingFolder, consent, stats != null, problem) {
-        if (!choosingFolder && !consent && stats != null) {
-            withFrameNanos { }
-            runCatching { (if (problem == null && !returnToFolder) startFocus else folderFocus).requestFocus() }
-            returnToFolder = false
-        }
-    }
-
     fun startQueue(consentGranted: Boolean = false) {
-        if (busy || stats == null || problem != null) return
-        if (request.provider == "magnet" && !AppFeaturePolicy.p2pEnabled) {
-            error = "当前版本未启用 P2P 下载"
-            return
-        }
-        if (request.provider == "magnet" && !torrentSettings.p2pEnabled && !consentGranted) {
-            consent = true
-            return
-        }
-        busy = true
+        if (step != null || stats == null || problem != null) return
+        val task = CloudDownloadTask(request, folder, folderName)
+        step = QueueStep.CHECKING
         error = null
-        val targetFolder = folder
-        val targetName = folderName
         scope.launch {
             try {
-                if (consentGranted) settings.setP2pEnabled(true)
-                val current = withContext(Dispatchers.IO) { files.stats(targetFolder) }
+                withContext(Dispatchers.IO) { CloudDownloads.load(context) }
+                if (request.provider == "magnet") {
+                    step = QueueStep.P2P
+                    if (!AppFeaturePolicy.p2pEnabled) {
+                        error = "当前版本未启用 P2P 下载"
+                        return@launch
+                    }
+                    if (consentGranted) settings.enableForPlayback()
+                    else if (!settings.settings.first().p2pEnabled) {
+                        consent = true
+                        return@launch
+                    }
+                } else {
+                    step = QueueStep.AUTHORIZING
+                    if (!authorizeDownload(context, task)) {
+                        error = AUTH_CANCELLED
+                        return@launch
+                    }
+                }
+                // The disk may have been removed or filled while the user was signing in.
+                step = QueueStep.CHECKING
+                val current = withContext(Dispatchers.IO) { files.stats(task.folderUri) }
                 stats = current
-                current.problem(estimated, targetFolder != null)?.let { return@launch }
-                enqueueDownloadTask(context, request, targetFolder, targetName)
-                preferences.edit().putString("folder", targetFolder).putString("folderName", targetName).apply()
+                if (current.problem(estimated, task.folderUri != null) != null) return@launch
+                step = QueueStep.STARTING
+                val queued = withContext(Dispatchers.IO) {
+                    CloudDownloads.enqueue(task) { CloudDownloadService.command(context) }
+                }
+                if (!queued) {
+                    Toast.makeText(context, "该片源已在下载列表中，请查看下载进度", Toast.LENGTH_LONG).show()
+                    onDismiss()
+                    return@launch
+                }
+                preferences.edit().putString("folder", task.folderUri).putString("folderName", task.folderName).apply()
                 onQueued()
-            } catch (cancel: kotlinx.coroutines.CancellationException) {
+            } catch (cancel: CancellationException) {
                 throw cancel
-            } catch (failure: Exception) {
-                stats = withContext(Dispatchers.IO) { files.stats(targetFolder) }
-                error = failure.message ?: "加入下载队列失败，请检查登录与存储状态"
+            } catch (_: Exception) {
+                error = step?.failure
             } finally {
-                busy = false
+                step = null
             }
         }
     }
 
+    fun dismiss() {
+        if (step == QueueStep.STARTING) return
+        scope.cancel()
+        onDismiss()
+    }
+
     Dialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { dismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        LaunchedEffect(choosingFolder, consent, busy, stats != null, problem) {
+            if (!choosingFolder && !consent && !busy && stats != null) {
+                withFrameNanos { }
+                runCatching { (if (problem == null && !returnToFolder) startFocus else folderFocus).requestFocus() }
+                returnToFolder = false
+            }
+        }
+
         Column(
             modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 630.dp).fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp)).background(NuvioTheme.colors.BackgroundElevated)
@@ -338,23 +403,29 @@ internal fun CloudDownloadConfirmDialog(
             }
             (problem ?: error)?.let { Text(it, color = dlErr, style = MaterialTheme.typography.bodyMedium) }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TvActionBtn("取消", onClick = onDismiss, enabled = !busy)
+                TvActionBtn("取消", onClick = { dismiss() }, enabled = step != QueueStep.STARTING)
                 TvActionBtn(
-                    if (busy) "正在入队…" else "开始下载",
-                    onClick = { startQueue() },
+                    step?.label ?: when {
+                        stats == null -> "正在检查存储…"
+                        problem != null -> "重新检查"
+                        error != null -> "重试下载"
+                        else -> "开始下载"
+                    },
+                    onClick = { if (problem != null) recheck++ else startQueue() },
                     modifier = Modifier.focusRequester(startFocus),
                     primary = true,
-                    enabled = !busy && stats != null && problem == null
+                    enabled = !busy && stats != null
                 )
             }
         }
     }
     if (choosingFolder) {
-        StoragePickerDialog(context, folder, files, removable, revision,
+        StoragePickerDialog(context, folder, files, revision,
             onSelect = { uri, name ->
                 returnToFolder = false
                 folder = uri
                 folderName = name
+                recheck++
                 error = null
                 choosingFolder = false
             },
@@ -363,7 +434,10 @@ internal fun CloudDownloadConfirmDialog(
     }
     if (consent) P2pConsentDialog(
         onEnableP2p = { consent = false; startQueue(consentGranted = true) },
-        onDismiss = { consent = false }
+        onDismiss = {
+            consent = false
+            error = "已取消 P2P 授权，尚未开始下载"
+        }
     )
 }
 
@@ -381,7 +455,6 @@ internal fun CloudDownloadsScreen(
     var focusAssigned by remember { mutableStateOf(false) }
     val tasks by CloudDownloads.tasks.collectAsStateWithLifecycle()
     val settings = remember { TorrentSettings(context.applicationContext) }
-    val torrentSettings by settings.settings.collectAsStateWithLifecycle(initialValue = TorrentSettingsData())
     val preferences = remember { context.getSharedPreferences("tvcloud_downloads", 0) }
     var folder by rememberSaveable { mutableStateOf(preferences.getString("folder", null)) }
     var folderName by rememberSaveable {
@@ -390,15 +463,12 @@ internal fun CloudDownloadsScreen(
     var loaded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showStorage by remember { mutableStateOf(false) }
-    var storageLocations by remember { mutableStateOf<List<Pair<File, String>>>(emptyList()) }
+    var retryingId by remember { mutableStateOf<String?>(null) }
+    var retryError by remember { mutableStateOf<Pair<String, String>?>(null) }
     var deleteCandidate by remember { mutableStateOf<CloudDownloadTask?>(null) }
     val files = remember(context) { CloudDownloadFiles(context) }
     var localRevision by remember { mutableStateOf(0) }
     val storageRevision = storageRevision(context) + localRevision
-    val storageStats = remember(folder, tasks.size, storageRevision) { files.stats(folder) }
-    LaunchedEffect(storageRevision, showStorage) {
-        if (showStorage) storageLocations = withContext(Dispatchers.IO) { discoverRemovableStorages(context) }
-    }
     val pending = remember(requestJson) { requestJson?.let { Json.decodeFromString<CloudDownloadRequest>(it) } }
     BackHandler(onBack = onBack)
 
@@ -421,8 +491,41 @@ internal fun CloudDownloadsScreen(
         tasks.asReversed().filter { it.status == CloudDownloadStatus.DONE }
     }
 
+    val storageStats = rememberStorageStats(files, folder, storageRevision, activeTasks.size)
+
+    fun retry(task: CloudDownloadTask) {
+        if (retryingId != null) return
+        val id = task.request.id
+        retryingId = id
+        retryError = null
+        scope.launch {
+            try {
+                val problem = withContext(Dispatchers.IO) { files.resumeProblem(task) }
+                if (problem != null) {
+                    retryError = id to problem
+                    return@launch
+                }
+                if (task.request.provider == "magnet" && (!AppFeaturePolicy.p2pEnabled || !settings.settings.first().p2pEnabled)) {
+                    retryError = id to "请先在播放设置中启用 P2P 后继续下载"
+                    return@launch
+                }
+                if (!authorizeDownload(context, task)) {
+                    retryError = id to AUTH_CANCELLED
+                    return@launch
+                }
+                CloudDownloadService.command(context, "retry", id)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                retryError = id to "无法继续下载，请检查授权和后台运行权限后重试"
+            } finally {
+                retryingId = null
+            }
+        }
+    }
+
     if (pending != null) {
-        CloudDownloadConfirmDialog(
+        ConfirmPreparedDownload(
             request = pending,
             onDismiss = onRequestHandled,
             onQueued = {
@@ -457,7 +560,7 @@ internal fun CloudDownloadsScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(NuvioTheme.colors.BackgroundElevated)
-                    .border(1.dp, if (storageStats.mounted) dlHairline else dlWarn.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .border(1.dp, if (storageStats?.mounted == false) dlWarn.copy(alpha = 0.5f) else dlHairline, RoundedCornerShape(14.dp))
                     .padding(horizontal = 18.dp, vertical = 14.dp),
             ) { area ->
                 Column(area, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -468,7 +571,8 @@ internal fun CloudDownloadsScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        DlBadge(
+                        if (storageStats == null) DlBadge("正在检查存储…", NuvioTheme.colors.TextSecondary, dlHairline)
+                        else DlBadge(
                             text = if (storageStats.mounted && storageStats.availableBytes >= 0 && storageStats.totalBytes > 0) {
                                 "剩余 ${Formatter.formatFileSize(context, storageStats.availableBytes)} / ${Formatter.formatFileSize(context, storageStats.totalBytes)}"
                             } else if (storageStats.mounted) "可用空间未知" else "存储未连接",
@@ -476,7 +580,7 @@ internal fun CloudDownloadsScreen(
                             bg = if (storageStats.mounted) dlOkBg else dlWarnBg
                         )
                     }
-                    if (storageStats.mounted && storageStats.totalBytes > 0L) {
+                    if (storageStats?.mounted == true && storageStats.totalBytes > 0L && storageStats.availableBytes >= 0L) {
                         val used = ((storageStats.totalBytes - storageStats.availableBytes).toFloat() / storageStats.totalBytes).coerceIn(0f, 1f)
                         LinearProgressIndicator(
                             progress = { used },
@@ -486,16 +590,7 @@ internal fun CloudDownloadsScreen(
                         )
                     }
                 }
-                TvActionBtn("切换存储位置", modifier = Modifier.focusRequester(initialFocus), onClick = {
-                    scope.launch {
-                        try {
-                            storageLocations = withContext(Dispatchers.IO) { discoverRemovableStorages(context) }
-                            showStorage = true
-                        } catch (_: Exception) {
-                            error = "无法读取外接存储，请检查设备连接"
-                        }
-                    }
-                })
+                TvActionBtn("切换存储位置", modifier = Modifier.focusRequester(initialFocus), onClick = { showStorage = true })
             }
             LaunchedEffect(Unit) {
                 if (!focusAssigned) focusAssigned = initialFocus.requestFocus()
@@ -562,23 +657,9 @@ internal fun CloudDownloadsScreen(
             items(failedTasks, key = { it.request.id }) { task ->
                 FailedTaskCard(
                     task = task,
-                    onRetry = {
-                        if (task.request.provider == "magnet" && (!AppFeaturePolicy.p2pEnabled || !torrentSettings.p2pEnabled)) {
-                            error = "P2P 未启用或当前版本不支持磁力下载"
-                        } else {
-                            scope.launch {
-                                try {
-                                    val provider = task.request.provider
-                                    if (provider != "magnet" && (task.needsAuthorization || !CloudEngine.isConnectedLocally(provider)) &&
-                                        !CloudLoginActivity.connect(context, provider, "继续离线下载：${task.request.name}")
-                                    ) return@launch
-                                    CloudDownloadService.command(context, "retry", task.request.id)
-                                } catch (_: Exception) {
-                                    error = "无法启动下载服务，请重试"
-                                }
-                            }
-                        }
-                    },
+                    retryingId = retryingId,
+                    retryError = retryError?.takeIf { it.first == task.request.id }?.second,
+                    onRetry = { retry(task) },
                     onDelete = { deleteCandidate = task }
                 )
             }
@@ -589,15 +670,21 @@ internal fun CloudDownloadsScreen(
                 SectionHeader("已完成离线片库", "${doneTasks.size} 部")
             }
             items(doneTasks, key = { it.request.id }) { task ->
-                val state = remember(task, storageRevision) { files.offlineState(task) }
+                var state by remember(task, storageRevision) { mutableStateOf<OfflineFileState?>(null) }
+                LaunchedEffect(task, storageRevision) {
+                    state = withContext(Dispatchers.IO) { files.offlineState(task) }
+                }
                 DoneTaskCard(
                     task = task,
                     state = state,
                     onPlay = {
-                        val current = files.offlineState(task)
-                        if (current == OfflineFileState.READY) onPlay(task) else {
-                            localRevision++
-                            error = "${friendlyFolderName(task.folderName)} · ${current.label}"
+                        if (state == OfflineFileState.READY) {
+                            state = null
+                            scope.launch {
+                                val current = withContext(Dispatchers.IO) { files.offlineState(task) }
+                                state = current
+                                if (current == OfflineFileState.READY) onPlay(task)
+                            }
                         }
                     },
                     onAskDelete = { deleteCandidate = task }
@@ -611,7 +698,6 @@ internal fun CloudDownloadsScreen(
             context = context,
             currentFolder = folder,
             files = files,
-            removable = storageLocations,
             revision = storageRevision,
             onSelect = { newUri, newName ->
                 folder = newUri
@@ -778,7 +864,9 @@ private fun ActiveTaskCard(task: CloudDownloadTask, onCancel: () -> Unit) {
 }
 
 @Composable
-private fun FailedTaskCard(task: CloudDownloadTask, onRetry: () -> Unit, onDelete: () -> Unit) {
+private fun FailedTaskCard(
+    task: CloudDownloadTask, retryingId: String?, retryError: String?, onRetry: () -> Unit, onDelete: () -> Unit
+) {
     val (pName, pColor, pBg) = providerMeta(task.request.provider)
     Column(
         Modifier
@@ -796,15 +884,17 @@ private fun FailedTaskCard(task: CloudDownloadTask, onRetry: () -> Unit, onDelet
                 Text(task.request.name, color = NuvioTheme.colors.TextPrimary, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TvActionBtn(if (task.writtenBytes > 0) "继续下载" else "重试下载", onClick = onRetry, primary = true)
-                TvActionBtn("删除任务和文件", onClick = onDelete, danger = true)
+                val retrying = task.request.id == retryingId
+                val label = if (retrying) "正在检查…" else if (task.writtenBytes > 0) "继续下载" else "重试下载"
+                TvActionBtn(label, onClick = onRetry, primary = true, enabled = retryingId == null)
+                TvActionBtn("删除任务和文件", onClick = onDelete, danger = true, enabled = !retrying)
             }
         }
         val saved = task.writtenBytes.takeIf { it > 0 }?.let {
             "已保留 " + Formatter.formatFileSize(LocalContext.current, it)
         }
         Text(
-            listOfNotNull(task.error, saved, friendlyFolderName(task.folderName)).joinToString(" · "),
+            listOfNotNull(retryError ?: task.error, saved, friendlyFolderName(task.folderName)).joinToString(" · "),
             color = Color(0xFFF5B3B3),
             style = MaterialTheme.typography.bodySmall
         )
@@ -812,7 +902,7 @@ private fun FailedTaskCard(task: CloudDownloadTask, onRetry: () -> Unit, onDelet
 }
 
 @Composable
-private fun DoneTaskCard(task: CloudDownloadTask, state: OfflineFileState, onPlay: () -> Unit, onAskDelete: () -> Unit) {
+private fun DoneTaskCard(task: CloudDownloadTask, state: OfflineFileState?, onPlay: () -> Unit, onAskDelete: () -> Unit) {
     val context = LocalContext.current
     val available = state == OfflineFileState.READY
     val (pName, pColor, pBg) = providerMeta(task.request.provider)
@@ -829,7 +919,7 @@ private fun DoneTaskCard(task: CloudDownloadTask, state: OfflineFileState, onPla
                 DlBadge(pName, pColor, pBg)
                 task.request.qualityBadge?.let { DlBadge(it, NuvioTheme.colors.TextPrimary, Color(0x14FFFFFF)) }
                 DlBadge(
-                    state.label,
+                    state?.label ?: "正在检查文件…",
                     if (available) dlOk else dlWarn,
                     if (available) dlOkBg else dlWarnBg
                 )
@@ -843,9 +933,20 @@ private fun DoneTaskCard(task: CloudDownloadTask, state: OfflineFileState, onPla
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             TvActionBtn("播放", onClick = onPlay, primary = available, enabled = available)
-            TvActionBtn("删除任务和文件", onClick = onAskDelete, danger = true, enabled = state != OfflineFileState.UNMOUNTED)
+            TvActionBtn("删除任务和文件", onClick = onAskDelete, danger = true, enabled = state != null && state != OfflineFileState.UNMOUNTED)
         }
     }
+}
+
+@Composable
+private fun rememberStorageStats(
+    files: CloudDownloadFiles, folder: String?, revision: Int, activeCount: Int = 0
+): StorageSpaceStats? {
+    var stats by remember(files, folder) { mutableStateOf<StorageSpaceStats?>(null) }
+    LaunchedEffect(files, folder, revision, activeCount) {
+        stats = withContext(Dispatchers.IO) { files.stats(folder) }
+    }
+    return stats
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -854,11 +955,22 @@ private fun StoragePickerDialog(
     context: Context,
     currentFolder: String?,
     files: CloudDownloadFiles,
-    removable: List<Pair<File, String>>,
     revision: Int,
     onSelect: (uri: String?, friendlyName: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var removable by remember(revision) { mutableStateOf(emptyList<Pair<File, String>>()) }
+    var status by remember(revision) { mutableStateOf("正在查找外接存储…") }
+    LaunchedEffect(context, revision) {
+        try {
+            removable = withContext(Dispatchers.IO) { discoverRemovableStorages(context) }
+            status = "未检测到可用的 U 盘或移动硬盘，插入外接存储后可在此处切换。"
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            status = "无法读取外接存储，请检查设备连接后重试。"
+        }
+    }
     val storageFocus = remember { FocusRequester() }
     val listState = rememberLazyListState()
     val selectedIndex = if (currentFolder == null) 0 else removable.indexOfFirst {
@@ -890,7 +1002,7 @@ private fun StoragePickerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
-                    val stats = remember(revision) { files.stats(null) }
+                    val stats = rememberStorageStats(files, null, revision)
                     StorageOptionCard(
                         title = "本机存储",
                         subtitle = "应用专用影视目录",
@@ -911,16 +1023,16 @@ private fun StoragePickerDialog(
                                 .border(1.dp, dlHairline, RoundedCornerShape(12.dp))
                                 .padding(16.dp)
                         ) {
-                            Text("未检测到可用的 U 盘或移动硬盘，插入外接存储后可在此处切换。", color = NuvioTheme.extendedColors.textSecondary)
+                            Text(status, color = NuvioTheme.extendedColors.textSecondary)
                         }
                     }
                 } else {
                     itemsIndexed(removable, key = { _, (directory, _) -> directory.path }) { index, (directory, name) ->
                         val uriStr = Uri.fromFile(directory).toString()
-                        val stats = remember(uriStr, revision) { files.stats(uriStr) }
+                        val stats = rememberStorageStats(files, uriStr, revision)
                         StorageOptionCard(
                             title = name,
-                            subtitle = "外接移动存储（已授权读写）",
+                            subtitle = "外接移动存储",
                             pathHint = directory.absolutePath,
                             stats = stats,
                             selected = currentFolder == uriStr,
@@ -943,7 +1055,7 @@ private fun StorageOptionCard(
     title: String,
     subtitle: String,
     pathHint: String?,
-    stats: StorageSpaceStats,
+    stats: StorageSpaceStats?,
     selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -952,7 +1064,7 @@ private fun StorageOptionCard(
     val shape = RoundedCornerShape(14.dp)
     Card(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().tvTouchAction(onClick = onClick),
         shape = CardDefaults.shape(shape = shape),
         scale = CardDefaults.scale(focusedScale = 1f),
         colors = CardDefaults.colors(
@@ -970,7 +1082,9 @@ private fun StorageOptionCard(
                 if (selected) DlBadge("当前使用", dlOk, dlOkBg)
             }
             Text(subtitle, color = NuvioTheme.extendedColors.textSecondary, style = MaterialTheme.typography.bodySmall)
-            if (stats.mounted && stats.totalBytes > 0L && stats.availableBytes >= 0L) {
+            if (stats == null) {
+                Text("正在检查存储…", color = NuvioTheme.extendedColors.textSecondary)
+            } else if (stats.mounted && stats.totalBytes > 0L && stats.availableBytes >= 0L) {
                 val usedFraction = ((stats.totalBytes - stats.availableBytes).toFloat() / stats.totalBytes).coerceIn(0f, 1f)
                 LinearProgressIndicator(
                     progress = { usedFraction },
@@ -984,8 +1098,7 @@ private fun StorageOptionCard(
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold
                 )
-            }
-            if (stats.availableBytes < 0) {
+            } else {
                 Text(if (stats.mounted) "可用空间未知" else "存储不可写或已断开", color = NuvioTheme.extendedColors.textSecondary)
             }
             pathHint?.let {

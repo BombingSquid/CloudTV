@@ -34,10 +34,7 @@ var initialize sync.Once
 var engine *service.SearchService
 var running sync.Map
 
-func search(path, keyword string, cachedOnly bool) string {
-	if keyword == "" || len(keyword) > 500 {
-		return `{"merged_by_type":{},"complete":true,"pending":false}`
-	}
+func snapshot(path, keyword string, cachedOnly bool) service.SearchSnapshot {
 	initialize.Do(func() {
 		os.Setenv("ENABLED_PLUGINS", plugins)
 		os.Setenv("ASYNC_PLUGIN_ENABLED", "true")
@@ -71,11 +68,16 @@ func search(path, keyword string, cachedOnly bool) string {
 		result.Complete = false
 		result.Pending = true
 	}
-	payload, err := json.Marshal(result)
+	return result
+}
+
+func search(path, keyword string, cachedOnly bool) string {
+	if keyword == "" || len(keyword) > 500 {
+		return `{"merged_by_type":{},"complete":true,"pending":false}`
+	}
+	payload, err := json.Marshal(snapshot(path, keyword, cachedOnly))
 	if err != nil {
 		return `{"error":"search_failed"}`
 	}
 	return string(payload)
 }
-
-func main() {}

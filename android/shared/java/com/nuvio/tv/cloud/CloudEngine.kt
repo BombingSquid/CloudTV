@@ -9,6 +9,7 @@ import android.util.Base64
 import android.util.Log
 import android.webkit.CookieManager
 import androidx.annotation.Keep
+import com.chaquo.python.PyException
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -23,6 +24,12 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal object CloudEngine {
@@ -34,13 +41,14 @@ internal object CloudEngine {
 
     fun initialize(app: Context) {
         context = app.applicationContext
+        CloudDrivePreferences.initialize(context)
     }
 
     fun prepare() {
         if (!warming.compareAndSet(false, true)) return
         kotlin.concurrent.thread(isDaemon = true, name = "TVCloud prepare") {
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
             runCatching {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                 module.callAttr("warm_matcher")
             }.onFailure {
                 Log.w("TVCloud", "Cloud preparation failed: ${it.javaClass.simpleName}")
@@ -50,8 +58,16 @@ internal object CloudEngine {
     }
 
     val python: Python by lazy {
-        if (!Python.isStarted()) Python.start(AndroidPlatform(context))
-        Python.getInstance()
+        // Catalogs and detail prefetch already handle PyException. Include a missing
+        // runtime and Chaquopy's "startup previously failed" state in that path.
+        try {
+            if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+            Python.getInstance()
+        } catch (error: LinkageError) {
+            throw PyException("当前设备无法加载网盘组件", error)
+        } catch (error: RuntimeException) {
+            throw PyException("网盘组件初始化失败", error)
+        }
     }
 
     val catalogPython: Python by lazy {
@@ -70,10 +86,11 @@ internal object CloudEngine {
     }
     val module: PyObject by engineModule
 
-    enum class OpenSourceStage {
-        CHECKING_ACCOUNT,
-        AUTHORIZING,
-        MINTING_LINK
+    enum class OpenSourceStage(val status: String) {
+        CHECKING_ACCOUNT("正在检查网盘连接"),
+        AUTHORIZING("正在等待网盘授权"),
+        TRANSFERRING("正在转存到网盘"),
+        MINTING_LINK("正在获取播放地址")
     }
 
     fun isPlaybackUrl(url: String?): Boolean = url != null && (
@@ -85,20 +102,28 @@ internal object CloudEngine {
         provider: String,
         ticket: String,
         resumeHint: String? = null,
-        onStage: ((OpenSourceStage) -> Unit)? = null
+        onStage: (OpenSourceStage) -> Unit = {}
     ): String? {
         require(provider in setOf("aliyun", "quark") && ticket.matches(Regex("[A-Za-z0-9_-]{32}")))
-        onStage?.invoke(OpenSourceStage.CHECKING_ACCOUNT)
-        val url = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            module.callAttr("mint_if_connected", ticket).toString()
+        suspend fun prepareSource() = coroutineScope {
+            val observer = PlaybackPreparation(this, onStage)
+            withContext(Dispatchers.IO) {
+                try {
+                    module.callAttr("open_playback", ticket, observer).toString()
+                } finally {
+                    observer.finishStage()
+                }
+            }
         }
-        if (url.isNotEmpty()) return url.also { check(isPlaybackUrl(it)) }
-        onStage?.invoke(OpenSourceStage.AUTHORIZING)
-        if (!CloudLoginActivity.connect(context, provider, resumeHint)) return null
-        onStage?.invoke(OpenSourceStage.MINTING_LINK)
-        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            module.callAttr("mint", ticket).toString().also { check(isPlaybackUrl(it)) }
+        onStage(OpenSourceStage.CHECKING_ACCOUNT)
+        var result = prepareSource()
+        if (result == "auth") {
+            onStage(OpenSourceStage.AUTHORIZING)
+            if (!CloudLoginActivity.connect(context, provider, resumeHint)) return null
+            result = prepareSource()
         }
+        if (!isPlaybackUrl(result)) throw CloudPlaybackFailure(result)
+        return result
     }
 
     fun isConnectedLocally(provider: String): Boolean =
@@ -163,15 +188,57 @@ internal object CloudEngine {
     fun available(provider: String): Boolean = module.callAttr("is_connected", provider).toBoolean()
 }
 
+internal class CloudPlaybackFailure(code: String) : Exception() {
+    val refreshSources = code == "source"
+    val userMessage = when (code) {
+        "source" -> "片源已失效或文件不可用，请刷新片源或换源"
+        "pending" -> "网盘仍在确认转存，请稍后重试或换源"
+        "transfer" -> "网盘转存失败，请检查剩余空间或换源"
+        "link" -> "无法获取播放地址，请重试或换源"
+        "auth" -> "网盘授权已失效，请重新连接网盘或换源"
+        "limited" -> "网盘请求过于频繁，请稍后重试或换源"
+        "network" -> "网盘连接失败，请检查网络后重试或换源"
+        "stream" -> "未能读取网盘视频数据，请重试或换源"
+        else -> "未能打开片源，请重试或换源"
+    }
+}
+
+@Keep
+internal class PlaybackPreparation(
+    private val scope: CoroutineScope,
+    private val onStage: (CloudEngine.OpenSourceStage) -> Unit
+) {
+    private var phase: String? = null
+    private var started = 0L
+
+    fun active() = scope.isActive
+
+    fun stage(name: String) {
+        val status = when (name) {
+            "transfer" -> CloudEngine.OpenSourceStage.TRANSFERRING
+            "link" -> CloudEngine.OpenSourceStage.MINTING_LINK
+            else -> return
+        }
+        finishStage()
+        phase = name
+        started = SystemClock.elapsedRealtime()
+        scope.launch(Dispatchers.Main.immediate) { onStage(status) }
+    }
+
+    fun finishStage() {
+        phase?.let { Log.d("TVCloudPlayback", "stage=$it elapsedMs=${SystemClock.elapsedRealtime() - started}") }
+    }
+}
+
 @Keep
 internal class Sessions(context: Context, private val generation: AtomicInteger) {
     private val prefs = context.getSharedPreferences("tvcloud_provider_sessions", Context.MODE_PRIVATE)
-    private val searchCache = File(context.cacheDir, "pansou").apply { mkdirs() }
+    private val index = CloudIndex(context)
     private val onnxMatcher by lazy { OnnxMatcher(context, File(context.noBackupFilesDir, "tvcloud")) }
     private val aliTokens = mutableMapOf<String, String>()
 
-    fun pansou(title: String): String = PanSou.query(searchCache.absolutePath.toByteArray(), title.toByteArray(), false).decodeToString()
-    fun pansouSnapshot(title: String): String = PanSou.query(searchCache.absolutePath.toByteArray(), title.toByteArray(), true).decodeToString()
+    fun pansou(title: String): String = index.query(title, cachedOnly = false)
+    fun pansouSnapshot(title: String): String = index.query(title, cachedOnly = true)
 
     fun matcherAssetDir(): String = runCatching { onnxMatcher.ensureAssetsDir() }.getOrDefault("")
     fun matcherRunBatch(
@@ -184,6 +251,8 @@ internal class Sessions(context: Context, private val generation: AtomicInteger)
     ): FloatArray = onnxMatcher.runBatch(modelPath, batchSize, inputIds, attentionMask, tokenTypeIds, evidence)
 
     fun searchStats(report: String) { Log.d("TVCloudSearch", report) }
+    fun onlyDrive(): String? = CloudDrivePreferences.selection.value.onlyKey
+    fun playbackStats(report: String) { Log.d("TVCloudPlayback", report) }
 
     @JvmOverloads
     fun searchRequest(url: String, body: String?, headers: String, timeoutMillis: Int, observer: CloudCandidateObserver? = null): String {
@@ -303,7 +372,15 @@ internal class Sessions(context: Context, private val generation: AtomicInteger)
         val uri = java.net.URI(url)
         val host = uri.host ?: return null
         if (uri.scheme != "https" || uri.userInfo != null || !(host == "quark.cn" || host.endsWith(".quark.cn"))) return null
-        return CookieManager.getInstance().getCookie(url)
+        // Settings can read the connection status before the login Activity opens.
+        // A missing or disabled WebView must not prevent access to that screen.
+        return try {
+            CookieManager.getInstance().getCookie(url)
+        } catch (_: RuntimeException) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
     }
 
     fun updateQuarkCookie(url: String, value: String) {
@@ -324,10 +401,4 @@ internal class Sessions(context: Context, private val generation: AtomicInteger)
             generateKey()
         }
     }
-}
-
-@Keep
-internal object PanSou {
-    init { System.loadLibrary("tvcloud_search") }
-    external fun query(cachePath: ByteArray, title: ByteArray, cachedOnly: Boolean): ByteArray
 }

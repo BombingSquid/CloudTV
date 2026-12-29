@@ -1,0 +1,9 @@
+PySide6==6.9.3
+certifi==2026.11.20
+-r requirements-p2p.txt
+python-mpv==1.0.8
+numpy==2.2.6
+onnxruntime==1.22.1
+cryptography==46.0.5
+pywin32==311; sys_platform == "win32"
+keyring==25.7.0; sys_platform == "darwin"

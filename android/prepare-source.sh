@@ -53,7 +53,7 @@ fi
 cp -R "$tvcloud_root/android/overlay/java/com/nuvio/tv/cloud" "$tvcloud_source/app/src/main/java/com/nuvio/tv/"
 cp "$tvcloud_root"/android/shared/java/com/nuvio/tv/cloud/*.kt "$tvcloud_source/app/src/main/java/com/nuvio/tv/cloud/"
 cp -R "$tvcloud_root/android/overlay/res/." "$tvcloud_source/app/src/main/res/"
-install -m644 "$tvcloud_root/web/wordmark.png" "$tvcloud_source/app/src/main/res/drawable-nodpi/app_logo_wordmark.png"
+install -m644 "$tvcloud_root/assets/wordmark.png" "$tvcloud_source/app/src/main/res/drawable-nodpi/app_logo_wordmark.png"
 cp -R "$tvcloud_root/android/overlay/assets/tvcloud-metadata" "$tvcloud_source/app/src/main/assets/"
 cp -R "$tvcloud_root/android/overlay/assets/tvcloud-vad" "$tvcloud_source/app/src/main/assets/"
 install -Dm644 "$tvcloud_root/android/overlay/assets/licenses/Silero-VAD.txt" "$tvcloud_source/app/src/main/assets/licenses/Silero-VAD.txt"
